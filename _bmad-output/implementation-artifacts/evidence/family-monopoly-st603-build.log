@@ -1,0 +1,5 @@
+$ bun build ./src/web/local-board.js --outdir ./src/web/build --target browser --minify --define 'process.env.NODE_ENV="production"'
+Bundled 3 modules in 50ms
+
+  local-board.js  1.24 MB  (entry point)
+

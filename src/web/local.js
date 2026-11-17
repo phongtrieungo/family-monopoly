@@ -137,7 +137,7 @@ function auctionSubject(event) {
 }
 const payments = new Set(['RentPaid', 'PaymentSettled', 'BankPaid']);
 const auctionResults = new Set(['AuctionSettled', 'AuctionEndedWithoutBid']);
-const outcomeTypes = new Set(['PropertyBought', 'StartAwarded', 'CardDrawn', ...payments, ...auctionResults]);
+const outcomeTypes = new Set(['PropertyBought', 'StartAwarded', 'CardDrawn', 'MovementAccepted', ...payments, ...auctionResults]);
 
 function outcomeItem(event, row) {
   if (payments.has(event.type)) {
@@ -240,6 +240,15 @@ function describe(event) {
   switch (event.type) {
     case 'MatchStarted': return 'Đã bắt đầu ván chơi chung. Mỗi người có 1.200 xu.';
     case 'Rolled': return `${name} gieo ${event.dice.join(' + ')}.`;
+    case 'JailRollFailed': return `${name} chưa ra khỏi Nhà chờ (${event.attempts}/3 lần thử).`;
+    case 'MovementAccepted': {
+      const causeText = event.reason === 'dice' ? 'theo xúc xắc' : event.reason === 'jail-release-roll'
+        ? 'sau lần thử thứ ba ở Nhà chờ' : event.reason === 'jail' ? 'do lệnh đến nhà chờ'
+          : (cardCopy[event.reason] ?? event.reason);
+      return event.kind === 'direct-transfer'
+        ? `${name} được chuyển thẳng đến ${spaceName(board.spaces[event.toPosition]?.id)} (${causeText}).`
+        : `${name} di chuyển đến ${spaceName(board.spaces[event.toPosition]?.id)} (${causeText}).`;
+    }
     case 'StartAwarded': return `${name} nhận ${money(event.amount)} khi qua quảng trường.`;
     case 'PropertyBought': return `${name} mua ${spaceName(event.spaceId)} với ${money(event.amount)}.`;
     case 'RentPaid': return `${name} trả ${money(event.amount)} tiền thuê cho ${person(event.to)}. ${cause(event.sourceId)}.`;
@@ -270,6 +279,7 @@ function describe(event) {
 function rollText(roll) {
   if (!roll) return '';
   const name = person(roll.seatId);
+  if (roll.jailFailed) return `${name} gieo ${roll.dice.join(' + ')} nhưng chưa ra khỏi Nhà chờ; vị trí vẫn giữ nguyên.`;
   if (roll.forcedJail) return `${name} gieo ${roll.dice.join(' + ')}; máy chủ đưa người chơi đến Nhà chờ.`;
   const destination = board.spaces[roll.toPosition];
   return `${name} gieo ${roll.dice.join(' + ')}; đến ô ${roll.toPosition + 1} · ${board.copy[destination.labelKey]}.${roll.startAward ? ` Nhận ${money(roll.startAward)} khi qua quảng trường.` : ''}`;
@@ -501,22 +511,58 @@ async function syncNow({ animate = true } = {}) {
       });
       history = [...history, ...accepted].slice(-60);
       let motion;
+      const supersedesMotion = $('local-board').dataset.animating === 'true';
       if (!resynced && before && result.history.length === 1) {
-        const row = result.history[0]; const rolled = row.events.find((event) => event.type === 'Rolled');
+        const row = result.history[0];
+        const routes = row.events.filter((event) => event.type === 'MovementAccepted');
+        const rolled = row.events.find((event) => event.type === 'Rolled');
         if (rolled) {
-          const previous = before.turn.seats.find(({ id }) => id === rolled.seatId);
-          const current = state.turn.seats.find(({ id }) => id === rolled.seatId);
-          if (previous && current) {
-            const forcedJail = row.events.some((event) => event.type === 'Jailed' && event.seatId === rolled.seatId);
-            const expected = (previous.position + rolled.dice.reduce((sum, die) => sum + die, 0)) % board.spaces.length;
-            lastRoll = { seatId: rolled.seatId, dice: rolled.dice, fromPosition: previous.position,
-              toPosition: current.position, forcedJail,
-              startAward: row.events.find((event) => event.type === 'StartAwarded' && event.seatId === rolled.seatId)?.amount };
-            if (animate && !pending && (previous.position === current.position || forcedJail || expected === current.position) &&
-                !matchMedia('(prefers-reduced-motion: reduce)').matches) motion = lastRoll;
+          lastRoll = { seatId: rolled.seatId, dice: rolled.dice,
+            toPosition: state.turn.seats.find(({ id }) => id === rolled.seatId)?.position,
+            forcedJail: row.events.some((event) => event.type === 'Jailed' && event.seatId === rolled.seatId),
+            jailFailed: row.events.some((event) => event.type === 'JailRollFailed' && event.seatId === rolled.seatId),
+            startAward: row.events.find((event) => event.type === 'StartAwarded' && event.seatId === rolled.seatId)?.amount };
+        } else if (lastRoll) {
+          const movement = routes.findLast((event) => event.seatId === lastRoll.seatId);
+          if (movement) lastRoll = { ...lastRoll, toPosition: movement.toPosition, jailFailed: false };
+        }
+        if (row.revision === before.revision + 1 && routes.length) {
+          const cursor = new Map(before.turn.seats.map(({ id, position }) => [id, position]));
+          let valid = true;
+          for (const route of routes) {
+            const position = cursor.get(route.seatId);
+            if (!Number.isInteger(position) || route.fromPosition !== position || !Number.isInteger(route.toPosition) ||
+                route.toPosition < 0 || route.toPosition >= board.spaces.length || !Array.isArray(route.positions) ||
+                typeof route.reason !== 'string' || !route.reason) { valid = false; break; }
+            if (route.kind === 'traversed') {
+              if (!route.positions.length || route.positions.some((cell) => !Number.isInteger(cell) || cell < 0 || cell >= board.spaces.length) ||
+                  route.positions.at(-1) !== route.toPosition) { valid = false; break; }
+              let direction;
+              const cells = [route.fromPosition, ...route.positions];
+              for (let index = 1; index < cells.length; index += 1) {
+                const step = (cells[index] - cells[index - 1] + board.spaces.length) % board.spaces.length;
+                if (step !== 1 && step !== board.spaces.length - 1) { valid = false; break; }
+                const nextDirection = step === 1 ? 1 : -1;
+                if (direction && direction !== nextDirection) { valid = false; break; }
+                direction = nextDirection;
+              }
+              if (!valid) break;
+              cursor.set(route.seatId, route.toPosition);
+            } else if (route.kind === 'direct-transfer' && route.positions.length === 0) cursor.set(route.seatId, route.toPosition);
+            else { valid = false; break; }
           }
-        } else if (lastRoll && state.turn.activeSeatId !== lastRoll.seatId) lastRoll = null;
-      } else if (lastRoll && state.turn.activeSeatId !== lastRoll.seatId) lastRoll = null;
+          for (const [id, position] of cursor) {
+            const accepted = state.turn.seats.find((seat) => seat.id === id);
+            if (!accepted || accepted.position !== position) { valid = false; break; }
+          }
+          const traversed = routes.filter((route) => route.kind === 'traversed');
+          if (valid && traversed.length && routes.every((route) => route.seatId === traversed[0].seatId) &&
+              routes.every((route) => route.kind === 'traversed') && animate && !pending && !supersedesMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            motion = { seatId: traversed[0].seatId, routes: traversed, dice: rolled?.dice ?? [] };
+          }
+        }
+      }
+      if (lastRoll && state.turn.activeSeatId !== lastRoll.seatId) lastRoll = null;
       render({ motion });
       if (!resynced && before?.status === 'InMatch' && state.status === 'Finished' &&
           accepted.some(({ events }) => events.some(({ type }) => type === 'MatchFinished'))) playEffect('finish');

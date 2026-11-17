@@ -14,6 +14,7 @@ const directory = mkdtempSync(join(tmpdir(), 'family-monopoly-acceptance-'));
 const st203Only = process.argv.includes('--st-203');
 const st204Only = process.argv.includes('--st-204');
 const st602Only = process.argv.includes('--st-602');
+const st603Only = process.argv.includes('--st-603');
 const st206Only = process.argv.includes('--st-206');
 const st205Only = process.argv.includes('--st-205');
 const dice = [[6, 6], [5, 5], [4, 4], [3, 3], [1, 2], [2, 3], [1, 2], [6, 6]];
@@ -21,7 +22,7 @@ const store = createRoomFileStore(join(directory, 'rooms.json'));
 const rooms = createRoomService({ board, rules, startingCash: 100, store });
 const localRooms = createRoomService({ board: vnNeighborhoodBoard, rules: vnOriginalRules, startingCash: 1200, store,
   rollDice: () => { assert.ok(dice.length, 'unexpected authoritative roll'); return dice.shift(); }, shuffleDeck: (ids) => ids });
-const st502Evidence = !st203Only && !st204Only && !st205Only && !st206Only;
+const st502Evidence = !st203Only && !st204Only && !st205Only && !st206Only && !st603Only;
 let server;
 let chrome;
 let socket;
@@ -31,7 +32,7 @@ const deadline = setTimeout(() => {
   socket?.close();
   server?.stop(true);
   process.exitCode = 1;
-}, st206Only ? 240_000 : 120_000);
+}, st206Only || st603Only ? 240_000 : 120_000);
 deadline.unref();
 
 const pending = new Map();
@@ -327,7 +328,7 @@ async function assertCanvasFallback(url) {
 try {
   const port = Number(process.env.LOCAL_ACCEPTANCE_PORT ?? 0);
   server = Bun.serve({ hostname: '127.0.0.1', port, fetch: createRequestHandler(rooms, { localRooms }) });
-  await startChrome(); desktop = await tab(1440, false, !st203Only, 900);
+  await startChrome(); desktop = await tab(1440, false, !st203Only && !st603Only, 900);
   await setup(desktop, new URL('/local', server.url).href);
   const desktopDice = [...dice];
   phone = await tab(360, true); await setup(phone, new URL('/local', server.url).href, true);
@@ -350,7 +351,198 @@ try {
   assert.equal(await desktop.run("document.querySelector('#local-board canvas') !== null"), true);
   assert.equal(await desktop.run("document.querySelectorAll('#local-spaces li').length"), 40);
   assert.equal(await desktop.run("document.querySelector('[data-command=Roll]').disabled || document.querySelector('#local-controls').disabled"), true);
-  if (st602Only) {
+  if (st603Only) {
+    await seed(() => {});
+    await desktop.wait(enabled('Roll'));
+    const expectedTokenPoint = (position, seats, seatId, center = false) => {
+      const [x, y] = position <= 10 ? [(10 - position) * 65, 650]
+        : position <= 20 ? [0, (20 - position) * 65]
+          : position <= 30 ? [(position - 20) * 65, 0] : [650, (position - 30) * 65];
+      const occupants = seats.filter((seat) => !seat.eliminated && seat.position === position);
+      const index = Math.max(0, occupants.findIndex((seat) => seat.id === seatId));
+      return { x: x + 20 + (center || occupants.length === 1 ? 32 : 13 + index % 2 * 27),
+        y: y + 54 - (center ? 0 : Math.floor(index / 2) * 25) };
+    };
+    const checkRoute = async (change, rollDice, expected, skip = false) => {
+      await seed((turn) => { turn.phase = 'AwaitRoll'; turn.seats[0].jailed = false; turn.seats[0].doubles = 0; turn.queue = []; delete turn.purchase; delete turn.pendingDebt; change(turn); });
+      await desktop.wait(enabled('Roll'));
+      const expectedRevision = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.revision + 1");
+      dice.unshift(rollDice);
+      await desktop.click(control('Roll'));
+      await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${expectedRevision}`);
+      await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true'");
+      const accepted = await snapshot(desktop);
+      const stored = await desktop.run("JSON.parse(sessionStorage.getItem('local-game'))");
+      const row = stored.history.findLast(({ revision }) => revision === accepted.revision);
+      const routes = row.events.filter(({ type }) => type === 'MovementAccepted');
+      assert.deepEqual(routes.map(({ kind, fromPosition, positions, toPosition, reason }) => ({ kind, fromPosition, positions, toPosition, reason })), expected);
+      const revision = accepted.revision;
+      assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'true');
+      assert.equal(await desktop.run("document.querySelector('#skip-local-motion').hidden"), false);
+      assert.equal(await desktop.run("document.querySelector('#local-controls').disabled"), false, 'legal decisions stay enabled during motion');
+      if (skip) { await desktop.click('#skip-local-motion'); await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false'"); }
+      else {
+        await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false'");
+        const traversed = [expected[0].fromPosition, ...expected.flatMap(({ positions }) => positions)];
+        assert.deepEqual(await desktop.run("document.querySelector('#local-board').dataset.routeTrace.split(',').map(Number)"), traversed,
+          'the renderer records every route cell even when frames arrive late');
+        const coordinates = await desktop.run("JSON.parse(document.querySelector('#local-board').dataset.tokenCoordinateTrace || '[]')");
+        assert.deepEqual(coordinates.slice(0, traversed.length).map(({ position }) => position), traversed,
+          'the Phaser token itself visits each route cell');
+        for (const [index, position] of traversed.entries()) {
+          assert.deepEqual({ x: coordinates[index].x, y: coordinates[index].y },
+            expectedTokenPoint(position, accepted.turn.seats, ids[0], true), 'token reaches the expected cell center');
+        }
+      }
+      const settledCoordinates = await desktop.run("JSON.parse(document.querySelector('#local-board').dataset.tokenPositions || '[]')");
+      const settledToken = settledCoordinates.find(({ seatId }) => seatId === ids[0]);
+      assert.ok(settledToken, `the Phaser board exposes the accepted token coordinate: ${JSON.stringify(settledCoordinates)}`);
+      assert.deepEqual({ x: settledToken.x, y: settledToken.y }, expectedTokenPoint(accepted.turn.seats[0].position, accepted.turn.seats, ids[0]), 'token reaches the accepted cell');
+      const coordinateTrace = await desktop.run("JSON.parse(document.querySelector('#local-board').dataset.tokenCoordinateTrace || '[]')");
+      assert.deepEqual(coordinateTrace.at(-1) && { x: coordinateTrace.at(-1).x, y: coordinateTrace.at(-1).y },
+        { x: settledToken.x, y: settledToken.y }, 'the visible Phaser token settles at the accepted token coordinate');
+      assert.equal((await snapshot(desktop)).revision, revision, 'presentation controls send no command');
+      assert.equal((await snapshot(desktop)).turn.seats[0].position, accepted.turn.seats[0].position);
+      await desktop.wait("!document.querySelector('#local-controls').disabled");
+      return accepted;
+    };
+    await checkRoute((turn) => { turn.seats[0].position = 38; }, [1, 2], [
+      { kind: 'traversed', fromPosition: 38, positions: [39, 0, 1], toPosition: 1, reason: 'dice' },
+    ], true);
+    await checkRoute((turn) => { turn.seats[0].position = 4; turn.decks.chance = ['VN-C07', ...turn.decks.chance.filter((id) => id !== 'VN-C07')]; }, [1, 2], [
+      { kind: 'traversed', fromPosition: 4, positions: [5, 6, 7], toPosition: 7, reason: 'dice' },
+      { kind: 'traversed', fromPosition: 7, positions: [6, 5, 4], toPosition: 4, reason: 'VN-C07' },
+    ]);
+    await seed((turn) => { turn.phase = 'AwaitRoll'; turn.seats[0].position = 28; turn.seats[0].jailed = false; turn.seats[0].doubles = 0; turn.queue = []; delete turn.purchase; });
+    const directRevision = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.revision + 1");
+    dice.unshift([1, 1]); await desktop.click(control('Roll'));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${directRevision}`);
+    const direct = await snapshot(desktop);
+    const directRoutes = (await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).history.at(-1).events.filter(({ type }) => type === 'MovementAccepted')"));
+    assert.equal(direct.turn.seats[0].position, 10);
+    assert.deepEqual(directRoutes.map(({ kind, fromPosition, positions, toPosition }) => ({ kind, fromPosition, positions, toPosition })), [
+      { kind: 'traversed', fromPosition: 28, positions: [29, 30], toPosition: 30 },
+      { kind: 'direct-transfer', fromPosition: 30, positions: [], toPosition: 10 },
+    ]);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false');
+
+    await seed((turn) => {
+      turn.phase = 'AwaitDebt'; turn.seats[0].position = 10; turn.seats[0].jailed = true; turn.seats[0].cash = 1200;
+      turn.pendingDebt = { kind: 'payment', from: ids[0], to: null, amount: 50, sourceId: 'jail', mandatory: true };
+      turn.queue = [{ kind: 'jailRelease', seatId: ids[0] }, { kind: 'move', seatId: ids[0], steps: 3, reason: 'jail-release-roll' }, { kind: 'finishRoll', seatId: ids[0] }];
+    });
+    const queuedRevision = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.revision + 1");
+    await desktop.click(control('SettleDebt'));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${queuedRevision}`);
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true'");
+    const queuedState = await snapshot(desktop);
+    const queuedEvents = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).history.at(-1).events");
+    assert.equal(queuedEvents.some(({ type }) => type === 'Rolled'), false);
+    assert.ok(queuedEvents.some(({ type }) => type === 'MovementAccepted'));
+    assert.match(await desktop.run("document.querySelector('#local-outcome').textContent"), /Ngõ tím Huế.*lần thử thứ ba/);
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false'");
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, queuedState.turn.seats[0].position);
+
+    await seed((turn) => { turn.phase = 'AwaitRoll'; turn.seats[0].position = 10; turn.seats[0].jailed = true; turn.seats[0].jailAttempts = 0; turn.queue = []; });
+    const failedRevision = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.revision + 1");
+    dice.unshift([1, 2]); await desktop.click(control('Roll'));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${failedRevision}`);
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, 10);
+    assert.equal((await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).history.at(-1).events.some(({ type }) => type === 'MovementAccepted')")), false);
+    assert.match(await desktop.run("document.querySelector('#local-roll-result').textContent"), /chưa ra khỏi Nhà chờ/);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false');
+
+    await seed((turn) => {
+      turn.phase = 'AwaitDebt'; turn.seats[0].position = 10; turn.seats[0].jailed = true; turn.seats[0].cash = 1200;
+      turn.pendingDebt = { kind: 'payment', from: ids[0], to: null, amount: 50, sourceId: 'jail', mandatory: true };
+      turn.queue = [{ kind: 'jailRelease', seatId: ids[0] }, { kind: 'move', seatId: ids[0], steps: 3, reason: 'jail-release-roll' }, { kind: 'finishRoll', seatId: ids[0] }];
+    });
+    await desktop.wait(enabled('SettleDebt'));
+    await desktop.click(control('SettleDebt'));
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true'");
+    const deferred = await snapshot(desktop);
+    const deferredName = await desktop.run(`(() => { const game = JSON.parse(sessionStorage.getItem('local-game')); const seat = game.snapshot.turn.seats.find(({ id }) => id === ${JSON.stringify(ids[0])}); return game.board.copy[game.board.spaces[seat.position].labelKey]; })()`);
+    const deferredText = await desktop.run("document.querySelector('#local-roll-result').textContent");
+    assert.ok(deferredText.includes(deferredName) && !deferredText.includes('vị trí vẫn giữ nguyên'), deferredText);
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false'");
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, deferred.turn.seats[0].position);
+
+    await desktop.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await seed((turn) => { turn.phase = 'AwaitRoll'; turn.seats[0].jailed = false; turn.seats[0].position = 38; turn.queue = []; });
+    const reducedRevision = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.revision + 1");
+    dice.unshift([1, 2]); await desktop.click(control('Roll'));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${reducedRevision}`);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false');
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, 1);
+    await desktop.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+
+    await seed((turn) => { turn.seats[0].position = 12; });
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false');
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, 12);
+    await desktop.run("(() => { const game = JSON.parse(sessionStorage.getItem('local-game')); const row = [...game.history].reverse().find(({ events }) => events.some(({ type }) => type === 'MovementAccepted')); window.originalAcceptanceFetch ??= window.fetch; window.duplicateRouteReply = { snapshot: game.snapshot, history: [row] }; window.fetch = async (...args) => { if (!window.duplicateRouteReply || !String(args[0]).includes('/api/local/sync')) return window.originalAcceptanceFetch(...args); const body = window.duplicateRouteReply; window.duplicateRouteReply = null; return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }); }; })()");
+    await Bun.sleep(1300);
+    await desktop.run('window.fetch = window.originalAcceptanceFetch');
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false', 'duplicate route history cannot replay a completed route');
+    const malformedRoom = store.read().find((entry) => entry.id === roomId);
+    malformedRoom.turn.seats[0].position = 15; malformedRoom.revision += 1;
+    malformedRoom.history.push({ revision: malformedRoom.revision, events: [{ type: 'MovementAccepted', kind: 'traversed', seatId: ids[0], fromPosition: 12, positions: [13, 15], toPosition: 15, reason: 'test-fixture' }] });
+    store.write(store.read().map((entry) => entry.id === roomId ? malformedRoom : entry));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${malformedRoom.revision}`);
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, 15);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false', 'malformed route facts settle at the accepted position');
+    const gapRoom = store.read().find((entry) => entry.id === roomId);
+    gapRoom.turn.seats[0].position = 15; gapRoom.revision += 1; gapRoom.history.push({ revision: gapRoom.revision, events: [] });
+    gapRoom.turn.seats[0].position = 20; gapRoom.revision += 1; gapRoom.history.push({ revision: gapRoom.revision, events: [] }); store.write(store.read().map((entry) => entry.id === roomId ? gapRoom : entry));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${gapRoom.revision}`);
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, 20);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false', 'multiple new revisions settle to the latest snapshot');
+
+    await seed((turn) => { turn.phase = 'AwaitRoll'; turn.seats[0].jailed = false; turn.seats[0].position = 0; turn.seats[0].doubles = 0; turn.queue = []; });
+    dice.unshift([6, 6]); await desktop.click(control('Roll'));
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true'");
+    const firstRoute = await snapshot(desktop);
+    const supersedingRoom = store.read().find((entry) => entry.id === roomId);
+    const oldPosition = firstRoute.turn.seats[0].position;
+    const newerPosition = (oldPosition + 2) % 40;
+    supersedingRoom.turn.seats[0].position = newerPosition; supersedingRoom.revision += 1;
+    supersedingRoom.history.push({ revision: supersedingRoom.revision, events: [{ type: 'MovementAccepted', kind: 'traversed', seatId: ids[0],
+      fromPosition: oldPosition, positions: [(oldPosition + 1) % 40, newerPosition], toPosition: newerPosition, reason: 'test-superseding-route' }] });
+    store.write(store.read().map((entry) => entry.id === roomId ? supersedingRoom : entry));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${supersedingRoom.revision}`);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false', 'newer accepted state cancels the old route without starting the new one');
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, newerPosition);
+    const newestToken = await desktop.run(`JSON.parse(document.querySelector('#local-board').dataset.tokenPositions).find(({ seatId }) => seatId === ${JSON.stringify(ids[0])})`);
+    assert.deepEqual({ x: newestToken.x, y: newestToken.y }, expectedTokenPoint(newerPosition, (await snapshot(desktop)).turn.seats, ids[0]), 'supersession draws the accepted cell');
+
+    await seed((turn) => { turn.seats[0].position = 38; }); dice.unshift([1, 2]); await desktop.click(control('Roll'));
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true'");
+    const hiddenAccepted = await snapshot(desktop);
+    await desktop.run("(() => { window.originalDocumentHidden = Object.getOwnPropertyDescriptor(document, 'hidden'); Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); })()");
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false'");
+    await desktop.run("(() => { if (window.originalDocumentHidden) Object.defineProperty(document, 'hidden', window.originalDocumentHidden); else delete document.hidden; })()");
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, hiddenAccepted.turn.seats[0].position);
+
+    await seed((turn) => { turn.phase = 'AwaitRoll'; turn.seats[0].jailed = false; turn.seats[0].position = 38; turn.queue = []; });
+    await desktop.run("(() => { window.originalDocumentHidden = Object.getOwnPropertyDescriptor(document, 'hidden'); Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); })()");
+    const hiddenArrivalRevision = await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.revision + 1");
+    dice.unshift([1, 2]); await desktop.click(control('Roll'));
+    await desktop.wait(`Number(document.querySelector('#local-board').dataset.revision) === ${hiddenArrivalRevision}`);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false', 'a route accepted while already hidden stays settled');
+    const hiddenArrival = await snapshot(desktop);
+    assert.equal(hiddenArrival.turn.seats[0].position, 1);
+    await desktop.run("(() => { if (window.originalDocumentHidden) Object.defineProperty(document, 'hidden', window.originalDocumentHidden); else delete document.hidden; })()");
+    const origin = await desktop.run('performance.timeOrigin');
+    await seed((turn) => { turn.seats[0].position = 38; }); dice.unshift([1, 2]); await desktop.click(control('Roll'));
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true'");
+    await desktop.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+    await desktop.call('Page.reload'); await desktop.wait(`performance.timeOrigin !== ${origin}`);
+    await desktop.wait("document.querySelector('#local-board')?.dataset.animating === 'false' && document.querySelector('#local-board')?.dataset.revision");
+    const refreshed = await snapshot(desktop);
+    assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating"), 'false');
+    assert.equal((await desktop.run("JSON.parse(sessionStorage.getItem('local-game')).snapshot.turn.seats[0].position")), refreshed.turn.seats[0].position);
+
+    console.log(JSON.stringify({ result: 'PASS', contract: 'ST-603 / AC-43–44', browser: (await send('Browser.getVersion')).product, viewport: '1280×720 CSS pixels', routes: ['clockwise wrap', 'chained backward card move', 'queued movement without Rolled', 'per-cell visitation trace'], recovery: ['direct jail transfer', 'failed jail roll', 'Skip', 'reduced motion', 'hidden-page cancellation', 'refresh during movement', 'resize', 'legacy and malformed route history', 'duplicate delivery', 'revision gap'], commandsFromPresentation: 0 }, null, 2));
+  } else if (st602Only) {
     const url = new URL('/local', server.url).href;
     const sizes = [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]];
     for (const [index, [width, height]] of sizes.entries()) {
@@ -868,9 +1060,8 @@ try {
   assert.equal(jailed.turn.seats[0].position, 10); assert.equal(jailed.turn.seats[0].jailed, true);
   await assertCommittedRoll(desktop);
   if (st203Only) {
-    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'true' && !document.querySelector('#skip-local-motion').hidden");
-    await desktop.click('#skip-local-motion');
-    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false' && document.querySelector('#skip-local-motion').hidden");
+    await desktop.wait("document.querySelector('#local-board').dataset.animating === 'false'");
+    assert.equal((await snapshot(desktop)).turn.seats[0].position, 10, 'direct jail transfer reconciles immediately without route motion');
   }
   const initialTurn = structuredClone(baseTurn);
   baseTurn = initialTurn;
@@ -893,7 +1084,7 @@ try {
     await assertCommittedRoll(desktop);
     assert.equal(await desktop.run("document.querySelector('#local-board').dataset.animating === 'false'"), true);
     await shot(desktop, 'family-monopoly-st203-desktop.png'); await shot(phone, 'family-monopoly-st203-phone.png');
-    console.log(JSON.stringify({ result: 'PASS', contracts: 'ST-203 / B-13', browser: 'Chrome desktop and 360px touch, reduced motion', flows: ['committed movement and skip', 'crossing start and award', 'third-double forced jail and skip', 'reduced-motion snap', 'refresh recovery without animation', 'mobile board width and overflow', '40-space accessible list'], screenshots: ['/tmp/family-monopoly-st203-desktop.png', '/tmp/family-monopoly-st203-phone.png'] }, null, 2));
+    console.log(JSON.stringify({ result: 'PASS', contracts: 'ST-203 / B-13', browser: 'Chrome desktop and 360px touch, reduced motion', flows: ['committed movement and skip', 'crossing start and award', 'third-double direct jail transfer reconciles immediately', 'reduced-motion snap', 'refresh recovery without animation', 'mobile board width and overflow', '40-space accessible list'], screenshots: ['/tmp/family-monopoly-st203-desktop.png', '/tmp/family-monopoly-st203-phone.png'] }, null, 2));
   } else {
   await handoff(desktop);
   await desktop.run(`(() => { const original = window.fetch; let lost = false; window.fetch = async (path, options) => {

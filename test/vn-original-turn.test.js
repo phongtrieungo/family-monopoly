@@ -80,6 +80,51 @@ test('AC-17 and AC-18: jail movement has no start award and repair cards assess 
   expect(repairs.events.find(({ sourceId }) => sourceId === 'VN-C15').amount).toBe(110);
 });
 
+test('ST-603 records complete forward, chained backward and direct movement facts', () => {
+  const wrapped = match(); wrapped.seats[0].position = 38;
+  const forward = act(wrapped, 'Roll', 'a', {}, { dice: [1, 2] });
+  expect(forward.events.find(({ type }) => type === 'MovementAccepted')).toEqual({
+    type: 'MovementAccepted', kind: 'traversed', seatId: 'a', fromPosition: 38,
+    positions: [39, 0, 1], toPosition: 1, reason: 'dice',
+  });
+
+  const backwardState = match(); backwardState.seats[0].position = 4;
+  const backward = draw(backwardState, 'VN-C07');
+  expect(backward.events.filter(({ type }) => type === 'MovementAccepted')).toEqual([
+    { type: 'MovementAccepted', kind: 'traversed', seatId: 'a', fromPosition: 4, positions: [5, 6, 7], toPosition: 7, reason: 'dice' },
+    { type: 'MovementAccepted', kind: 'traversed', seatId: 'a', fromPosition: 7, positions: [6, 5, 4], toPosition: 4, reason: 'VN-C07' },
+  ]);
+
+  const directState = match(); directState.seats[0].position = 28;
+  const direct = act(directState, 'Roll', 'a', {}, { dice: [1, 1] });
+  expect(direct.events.find(({ type, kind }) => type === 'MovementAccepted' && kind === 'direct-transfer')).toMatchObject({
+    kind: 'direct-transfer', seatId: 'a', fromPosition: 30, positions: [], toPosition: 10, reason: 'jail',
+  });
+
+  const jailed = match(); jailed.seats[0].position = 10; jailed.seats[0].jailed = true;
+  const failed = act(jailed, 'Roll', 'a', {}, { dice: [1, 2] });
+  expect(failed.events.some(({ type }) => type === 'MovementAccepted')).toBe(false);
+});
+
+test('ST-603 records queued movement in its accepting revision without requiring a roll event', () => {
+  const state = match();
+  state.phase = 'AwaitDebt';
+  state.pendingDebt = { kind: 'payment', from: 'a', to: null, amount: 50, sourceId: 'jail', mandatory: true };
+  state.queue = [
+    { kind: 'jailRelease', seatId: 'a' },
+    { kind: 'move', seatId: 'a', steps: 3, reason: 'jail-release-roll' },
+    { kind: 'finishRoll', seatId: 'a' },
+  ];
+  state.seats[0].jailed = true;
+  state.seats[0].position = 10;
+  const result = act(state, 'SettleDebt');
+  expect(result.events.some(({ type }) => type === 'Rolled')).toBe(false);
+  expect(result.events.find(({ type }) => type === 'MovementAccepted')).toEqual({
+    type: 'MovementAccepted', kind: 'traversed', seatId: 'a', fromPosition: 10,
+    positions: [11, 12, 13], toPosition: 13, reason: 'jail-release-roll',
+  });
+});
+
 function insolvent(cardId, creditor = 'b') {
   const state = match(); state.seats[0].cash = 0; state.phase = 'AwaitDebt';
   state.pendingDebt = { kind: 'payment', from: 'a', to: creditor, amount: 2000, sourceId: 'test' };

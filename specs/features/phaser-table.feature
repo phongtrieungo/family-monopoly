@@ -19,6 +19,7 @@ Feature: Phaser canvas table for the shared-browser full match
   @AC-43
   Scenario Outline: Present every cell in a confirmed movement route
     Given the renderer has the accepted starting position and a newly accepted movement route
+    And the route fact lists every traversed cell in order and ends at the accepted destination
     When the token moves along a <route> with motion enabled
     Then each traversed cell is shown in order before the token settles on the accepted destination
     And the motion sends no game command
@@ -45,6 +46,7 @@ Feature: Phaser canvas table for the shared-browser full match
       | reduced motion               |
       | refresh during movement      |
       | a gap in accepted history    |
+      | missing or malformed route facts |
 
   @AC-45
   Scenario: Recover a full-match decision in the canvas

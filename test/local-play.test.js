@@ -61,8 +61,13 @@ test('AC-36: public snapshots and history hide the seat bundle and deck work; ex
   const { sessions, snapshot } = local.createLocal(['A', 'B'], crypto.randomUUID()); const primary = sessions[0].session;
   const command = { id: 'lost-roll', expectedRevision: snapshot.revision, type: 'Roll', payload: {} };
   const accepted = await request('/api/local/command', command, primary); expect(accepted.status).toBe(200);
+  const movement = accepted.body.events.find(({ type }) => type === 'MovementAccepted');
+  const steps = accepted.body.events.find(({ type }) => type === 'Rolled').dice.reduce((sum, die) => sum + die, 0);
+  expect(movement).toEqual({ type: 'MovementAccepted', kind: 'traversed', seatId: sessions[0].seatId,
+    fromPosition: 0, positions: Array.from({ length: steps }, (_, index) => index + 1), toPosition: steps, reason: 'dice' });
   expect(open().submit(primary, command)).toEqual(accepted.body);
   const synced = await request('/api/local/sync?since=0', undefined, primary);
+  expect(synced.body.history.find(({ revision }) => revision === accepted.body.revision).events).toContainEqual(movement);
   const publicText = JSON.stringify(synced.body);
   for (const { session } of sessions) expect(publicText).not.toContain(session);
   for (const secret of ['decks', 'initialDecks', 'content', 'queue', 'localCreationId']) expect(synced.body.snapshot.turn).not.toHaveProperty(secret);

@@ -65,19 +65,29 @@ export function reduceVnOriginalTurn(committed, command, inputs = {}) {
     return true;
   };
   const returnCard = (task) => { s.decks[task.deckId].push(task.cardId); events.push({ type: 'CardReturned', cardId: task.cardId, deckId: task.deckId }); };
-  const move = (id, steps, award = true) => {
+  const move = (id, steps, award = true, reason = 'dice') => {
     const player = seat(id);
+    const fromPosition = player.position;
     const raw = player.position + steps;
     if (award && steps > 0 && raw >= 40) {
       const value = Math.floor(raw / 40) * 160; credit(id, value);
       events.push({ type: 'StartAwarded', seatId: id, amount: value });
     }
     player.position = ((raw % 40) + 40) % 40;
+    const positions = [];
+    const direction = Math.sign(steps);
+    for (let position = fromPosition; positions.length < Math.abs(steps);) {
+      position = (position + direction + 40) % 40;
+      positions.push(position);
+    }
+    events.push({ type: 'MovementAccepted', kind: 'traversed', seatId: id, fromPosition, positions, toPosition: player.position, reason });
   };
   const jail = (id) => {
+    const fromPosition = seat(id).position;
     Object.assign(seat(id), { position: 10, jailed: true, jailAttempts: 0, doubles: 0 });
     s.extraRoll = false;
     events.push({ type: 'Jailed', seatId: id });
+    events.push({ type: 'MovementAccepted', kind: 'direct-transfer', seatId: id, fromPosition, positions: [], toPosition: 10, reason: 'jail' });
   };
   const startAuction = (data) => {
     s.auction = { eligibleSeatIds: live().map((entry) => entry.id), highBid: null, ...data };
@@ -123,7 +133,7 @@ export function reduceVnOriginalTurn(committed, command, inputs = {}) {
       else if (task.kind === 'payment') { if (!pay(task)) return; }
       else if (task.kind === 'releaseMortgage') delete s.mortgages[task.spaceId];
       else if (task.kind === 'jailRelease') { seat(task.seatId).jailed = false; seat(task.seatId).jailAttempts = 0; }
-      else if (task.kind === 'move') { move(task.seatId, task.steps, task.award !== false); s.queue.unshift({ kind: 'landing', seatId: task.seatId }); }
+      else if (task.kind === 'move') { move(task.seatId, task.steps, task.award !== false, task.reason ?? 'card'); s.queue.unshift({ kind: 'landing', seatId: task.seatId }); }
       else if (task.kind === 'finishRoll') { s.phase = s.extraRoll && !seat(task.seatId).jailed ? 'AwaitRoll' : 'AwaitEnd'; return; }
       else if (task.kind === 'landing') {
         const player = seat(task.seatId); const property = spaces[player.position]; const owner = s.ownership[property.id];
@@ -158,7 +168,7 @@ export function reduceVnOriginalTurn(committed, command, inputs = {}) {
               if (card.effect === 'move-back') steps = -card.spaces;
               else if (card.effect === 'move') steps = (card.destination - player.position + 40) % 40 || 40;
               else { steps = 1; while (spaces[(player.position + steps) % 40].type !== card.type) steps += 1; }
-              tasks.push({ kind: 'move', seatId: player.id, steps, award: card.effect !== 'move-back' });
+              tasks.push({ kind: 'move', seatId: player.id, steps, award: card.effect !== 'move-back', reason: card.id });
             } else if (['pay-each-seat', 'collect-each-seat'].includes(card.effect)) {
               const index = s.seats.indexOf(player);
               const ordered = [...s.seats.slice(index + 1), ...s.seats.slice(0, index)].filter((entry) => !entry.eliminated);
@@ -193,14 +203,14 @@ export function reduceVnOriginalTurn(committed, command, inputs = {}) {
       if (actor.jailed) {
         actor.jailAttempts += 1;
         if (doubles) { actor.jailed = false; actor.jailAttempts = 0; }
-        else if (actor.jailAttempts < 3) { s.phase = 'AwaitEnd'; break; }
-        else { s.queue.push({ kind: 'payment', from: actor.id, to: null, amount: 50, sourceId: 'jail' }, { kind: 'jailRelease', seatId: actor.id }, { kind: 'move', seatId: actor.id, steps }, { kind: 'finishRoll', seatId: actor.id }); resume(); break; }
+        else if (actor.jailAttempts < 3) { events.push({ type: 'JailRollFailed', seatId: actor.id, attempts: actor.jailAttempts }); s.phase = 'AwaitEnd'; break; }
+        else { s.queue.push({ kind: 'payment', from: actor.id, to: null, amount: 50, sourceId: 'jail' }, { kind: 'jailRelease', seatId: actor.id }, { kind: 'move', seatId: actor.id, steps, reason: 'jail-release-roll' }, { kind: 'finishRoll', seatId: actor.id }); resume(); break; }
       } else {
         actor.doubles = doubles ? actor.doubles + 1 : 0;
         if (actor.doubles === 3) { jail(actor.id); s.phase = 'AwaitEnd'; break; }
         s.extraRoll = doubles;
       }
-      move(actor.id, steps); s.queue.push({ kind: 'landing', seatId: actor.id }, { kind: 'finishRoll', seatId: actor.id }); resume(); break;
+      move(actor.id, steps, true, 'dice'); s.queue.push({ kind: 'landing', seatId: actor.id }, { kind: 'finishRoll', seatId: actor.id }); resume(); break;
     }
     case 'PayJail': active(); phase('AwaitRoll'); if (!actor.jailed) fail('Seat is not jailed'); if (actor.cash < 50) fail('Insufficient cash'); actor.cash -= 50; actor.jailed = false; actor.jailAttempts = 0; events.push({ type: 'JailFeePaid', seatId: actor.id, amount: 50 }); break;
     case 'UseReleaseCard': {

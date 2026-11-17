@@ -1,0 +1,95 @@
+bun test v1.4.4 (38afee6c8)
+
+test/property-turn.test.js:
+(pass) AC-04: buying the landed property transfers cash and title together [0.59ms]
+(pass) AC-06: affordable rent settles once before the next seat can roll [0.09ms]
+(pass) rejects a board configuration with duplicate space ID [0.05ms]
+(pass) rejects a board configuration with out-of-order position [0.02ms]
+(pass) rejects a board configuration with missing group [0.01ms]
+(pass) rejects a board configuration with missing economy entry [0.02ms]
+(pass) rejects a board configuration with negative rent [0.05ms]
+(pass) rejects a board configuration with unsupported space type
+(pass) rejects a board configuration with duplicate start [0.01ms]
+(pass) rejects a board configuration with unsupported rules version
+(pass) wraps around the board using the configuration captured at startup [0.04ms]
+(pass) rejects illegal commands and unaffordable transfers without changing the input [0.07ms]
+
+test/vn-original-turn.test.js:
+(pass) AC-11: rent debt can be mortgaged and settled once through the reducer [1.73ms]
+(pass) AC-12 and AC-13: opening bid and auction spending restrictions are enforced by reducer [0.74ms]
+(pass) AC-14: multi-seat collection keeps its card out of deck across debt and continues in order [0.60ms]
+(pass) AC-15: retained release card is returned on use before rolling [0.33ms]
+(pass) AC-16: pinned setup, deck order and accepted commands replay identically [0.57ms]
+(pass) AC-17 and AC-18: jail movement has no start award and repair cards assess physical buildings [0.57ms]
+(pass) ST-603 records complete forward, chained backward and direct movement facts [0.86ms]
+(pass) ST-603 records queued movement in its accepting revision without requiring a roll event [0.23ms]
+(pass) AC-19 and AC-20: creditor-specific bankruptcy disposition returns cards to the correct deck [0.40ms]
+(pass) AC-21: acquired mortgage choice pays distinct interest and later release costs principal plus interest [0.35ms]
+(pass) AC-22: bankrupt gift drawer preserves earlier gifts and cancels remaining recipients [0.31ms]
+(pass) AC-23: final bankruptcy waits for mortgage acquisition obligations before victory [0.47ms]
+(pass) AC-24: demand reserves the final building and settles a competing auction once [0.70ms]
+(pass) AC-25: shortage group liquidation commits original-economy refund and physical stock [0.34ms]
+(pass) AC-26: shortage group liquidation commits original-economy refund and physical stock [0.20ms]
+(pass) jail attempts, doubles, even construction and trade confirmation enforce legal boundaries [0.78ms]
+(pass) AC-28: jail fee, release cards, double escape and third failure use distinct continuations [0.86ms]
+(pass) AC-29: ordinary doubles grant another roll and the third consecutive double sends the seat to jail [0.38ms]
+(pass) AC-30: mortgaged property trade pauses for acquisition and developed streets cannot be offered [0.64ms]
+(pass) AC-31: service rent uses a fresh recorded server roll and counts mortgaged holdings [0.32ms]
+(pass) AC-32: development is even, cannot cross mortgages and conserves physical stock on hotel upgrade [0.48ms]
+(pass) trade acceptance preserves the current phase and either participant can cancel an offer [0.40ms]
+(pass) DP-06 tied leaders reroll without changing cyclic lobby order [0.33ms]
+
+test/vn-original-policies.test.js:
+(pass) AC-12: vn-original-v1 auctions enforce the 10 xu opening price [0.03ms]
+(pass) AC-13: unrelated commands are rejected during a vn-original-v1 auction
+(pass) AC-21: mortgage interest is rounded up and remains a distinct obligation [0.01ms]
+(pass) AC-25: DP-10 returns hotels atomically when no replacement houses exist [0.02ms]
+(pass) AC-26: DP-10 uses only available replacement houses and does not invent stock [0.03ms]
+
+test/rooms.test.js:
+(pass) AC-01: a ready host and guest start and freeze a private roster [2.66ms]
+(pass) AC-02: start rejects an unready or disconnected seat [1.34ms]
+(pass) AC-03: an invalid invite exposes no state and invite and seat credentials are separate [0.72ms]
+(pass) full and closed lobbies reject joins without a snapshot [1.24ms]
+(pass) a join committed before start invalidates the host’s earlier revision [1.42ms]
+(pass) AC-07: reconnect after reopening storage restores the original seat and pending purchase [1.81ms]
+(pass) AC-08: lost purchase response can be retried after reopening storage [1.71ms]
+(pass) AC-09: unauthorized rolls do not consume dice or advance the revision [1.29ms]
+(pass) a failed store write exposes neither state, receipt nor events [1.95ms]
+(pass) competing auction bids at the same revision settle in commit order [2.57ms]
+
+test/local-play.test.js:
+(pass) AC-33: 2 people start atomically with distinct sessions and retry setup without new dice [1.23ms]
+(pass) AC-33: 3 people start atomically with distinct sessions and retry setup without new dice [0.75ms]
+(pass) AC-33: 4 people start atomically with distinct sessions and retry setup without new dice [0.69ms]
+(pass) AC-33: invalid setup and failed commits leave no partial match or issued seats [0.39ms]
+(pass) AC-34: local routes authenticate the acting seat, reject nonlocal sessions and enforce revisions [2.10ms]
+(pass) AC-36: public snapshots and history hide the seat bundle and deck work; exact command retries survive reopening [1.44ms]
+(pass) AC-36: one shared-device disconnect and reconnect changes all local seats together [1.31ms]
+(pass) AC-37: full-match public asset controls distinguish lawful construction, sale and mortgages [1.37ms]
+(pass) AC-23, AC-37: final acquisition resolves through HTTP, terminal commands preserve the accepted result [4.09ms]
+
+test/property-turn-fixture.test.js:
+(pass) property-turn fixtures start from the same state without sharing mutable inputs [0.04ms]
+(pass) scripted dice reach the intended affordable purchase and rival rent spaces [0.07ms]
+
+test/vn-original-content.test.js:
+(pass) B-08 authored content keeps stable board, rules and deck identities [0.13ms]
+(pass) B-08 authored content rejects a missing stable space and repeated card [0.15ms]
+(pass) B-08 content validation rejects invalid economy, group and card-effect references [0.18ms]
+
+test/vn-original-rooms.test.js:
+(pass) AC-14 and AC-15: durable debt recovery preserves card work and redacts unrevealed order [4.11ms]
+(pass) AC-21: acquisition retry after reopening storage charges interest once [2.34ms]
+(pass) AC-27: disconnect and server reopen preserve reserved last-building demand at current revision [3.83ms]
+(pass) final bankruptcy publishes Finished and its committed receipt remains retryable [2.79ms]
+
+test/auction.test.js:
+(pass) AC-05: decline starts an auction and the winning bid settles exactly once [0.15ms]
+(pass) rejects invalid bids and passes without changing the pending auction [0.10ms]
+(pass) passes are final and an all-pass auction leaves the deed with the bank [0.04ms]
+
+ 71 pass
+ 0 fail
+ 387 expect() calls
+Ran 71 tests across 9 files. [70.00ms]
