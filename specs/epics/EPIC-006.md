@@ -52,6 +52,10 @@ The following stories are planned implementation slices. Each story must record 
 
 ## ST-603 · Show the accepted movement cell by cell
 
+**Status:** Done. Implemented in commit `9e17ac65aa465913f80ed74de20de296b7ffff3d`. See the [implementation, review and verification record](../../_bmad-output/implementation-artifacts/spec-st-603-accepted-movement-phaser.md#verification-evidence).
+
+Accepted route facts now drive forward, backward and chained cell movement. Skip, reduced motion, hidden pages, refresh, duplicates, history gaps and superseding revisions reconcile to accepted positions. Verification passed: 71 Bun tests, web build, Chrome ST-603 acceptance and whitespace checks; the targeted ST-203 regression also passed. All five review findings were fixed. Manual screen-reader and physical-device accessibility checks remain open.
+
 **Player goal.** Everyone can follow the same token from its starting cell to its accepted landing.
 
 - After ST-602, present accepted dice and highlight the moving token. Advance through each cell in route order, including wraparound, backward movement and each segment of a chained roll and card move. Mark the landing and display the named space and accepted result in text. Present direct transfers distinctly and keep the token in place on a failed jail roll.
