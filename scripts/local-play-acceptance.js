@@ -15,6 +15,7 @@ const st203Only = process.argv.includes('--st-203');
 const st204Only = process.argv.includes('--st-204');
 const st602Only = process.argv.includes('--st-602');
 const st603Only = process.argv.includes('--st-603');
+const st604Only = process.argv.includes('--st-604');
 const st206Only = process.argv.includes('--st-206');
 const st205Only = process.argv.includes('--st-205');
 const dice = [[6, 6], [5, 5], [4, 4], [3, 3], [1, 2], [2, 3], [1, 2], [6, 6]];
@@ -22,7 +23,7 @@ const store = createRoomFileStore(join(directory, 'rooms.json'));
 const rooms = createRoomService({ board, rules, startingCash: 100, store });
 const localRooms = createRoomService({ board: vnNeighborhoodBoard, rules: vnOriginalRules, startingCash: 1200, store,
   rollDice: () => { assert.ok(dice.length, 'unexpected authoritative roll'); return dice.shift(); }, shuffleDeck: (ids) => ids });
-const st502Evidence = !st203Only && !st204Only && !st205Only && !st206Only && !st603Only;
+const st502Evidence = !st203Only && !st204Only && !st205Only && !st206Only && !st603Only && !st604Only;
 let server;
 let chrome;
 let socket;
@@ -32,7 +33,7 @@ const deadline = setTimeout(() => {
   socket?.close();
   server?.stop(true);
   process.exitCode = 1;
-}, st206Only || st603Only ? 240_000 : 120_000);
+}, st206Only || st603Only || st604Only ? 240_000 : 120_000);
 deadline.unref();
 
 const pending = new Map();
@@ -350,8 +351,132 @@ try {
   assert.equal(started.turn.seats.length, 4); assert.equal(started.profile.rules.id, 'vn-original-v1');
   assert.equal(await desktop.run("document.querySelector('#local-board canvas') !== null"), true);
   assert.equal(await desktop.run("document.querySelectorAll('#local-spaces li').length"), 40);
-  assert.equal(await desktop.run("document.querySelector('[data-command=Roll]').disabled || document.querySelector('#local-controls').disabled"), true);
-  if (st603Only) {
+  assert.equal(await desktop.run("(!document.querySelector('[data-command=Roll]') || document.querySelector('[data-command=Roll]').disabled) && document.querySelector('#local-controls').disabled"), true);
+  if (st604Only) {
+    // 1. Wrong-holder gating in AwaitRoll: handoff painted, core-turn hidden, controls disabled, zero commands on pointer/keyboard.
+    await assertPainted(desktop, '#local-handoff', '#confirm-handoff');
+    assert.equal(await desktop.run("document.querySelector('#local-core-decision').hidden && document.querySelector('#local-controls').disabled && document.querySelector('#local-purchase-actions').disabled"), true);
+    const revBeforeGate = (await snapshot(desktop)).revision;
+    await desktop.run("document.querySelector('#local-controls').click()");
+    await desktop.key('Enter', 'Enter', 13);
+    assert.equal((await snapshot(desktop)).revision, revBeforeGate);
+
+    // 2. Confirm handoff -> AwaitRoll painted in Phaser, 44px target, keyboard/click dispatches Roll -> AwaitPurchase.
+    await handoff(desktop);
+    await desktop.wait(enabled('Roll'));
+    await assertPainted(desktop, '#local-core-decision', '[data-command=Roll]');
+    assert.ok(await desktop.run("document.querySelector('[data-command=Roll]').getBoundingClientRect().height >= 44"));
+    assert.equal(await desktop.run("document.activeElement.id"), 'local-core-heading');
+    dice.unshift([1, 2]);
+    await desktop.run("document.querySelector('[data-command=Roll]').focus()");
+    await desktop.key('Enter', 'Enter', 13);
+    await desktop.wait(enabled('Buy'));
+    await assertPainted(desktop, '#local-core-decision', '#inspect-deed');
+    await assertPainted(desktop, '#local-purchase-actions', '[data-command=Buy]');
+    await assertPainted(desktop, '#local-purchase-actions', '[data-command=Decline]');
+    assert.ok(await desktop.run("document.querySelector('[data-command=Buy]').getBoundingClientRect().height >= 44"));
+    assert.ok(await desktop.run("document.querySelector('[data-command=Decline]').getBoundingClientRect().height >= 44"));
+
+    // 3. #inspect-deed opens modal with zero commands, Escape returns focus to #inspect-deed.
+    const revBeforeInspect = (await snapshot(desktop)).revision;
+    await desktop.click('#inspect-deed');
+    await desktop.wait("document.querySelector('#local-space-details').open && document.activeElement.id === 'local-space-heading'");
+    await desktop.key('Escape', 'Escape', 27);
+    await desktop.wait("!document.querySelector('#local-space-details').open && document.activeElement.id === 'inspect-deed'");
+    assert.equal((await snapshot(desktop)).revision, revBeforeInspect);
+
+    // 4. Buy -> AwaitEnd -> EndTurn -> next seat handoff.
+    await desktop.click(control('Buy'));
+    await desktop.wait(enabled('EndTurn'));
+    await assertPainted(desktop, '#local-core-decision', '[data-command=EndTurn]');
+    await desktop.click(control('EndTurn'));
+    await desktop.wait("!document.querySelector('#local-handoff').hidden && document.querySelector('#local-core-decision').hidden");
+    assert.equal((await snapshot(desktop)).turn.activeSeatId, ids[1]);
+
+    // 5. Unaffordable purchase -> Buy disabled with reason -> Decline -> interim Auction.
+    await seed((turn) => {
+      turn.phase = 'AwaitPurchase';
+      turn.seats[0].position = 39;
+      turn.seats[0].cash = 10;
+      turn.purchase = { spaceId: 'VN-S39', price: 400 };
+    });
+    await desktop.wait("!document.querySelector('#local-core-decision').hidden");
+    assert.equal(await desktop.run("document.querySelector('[data-command=Buy]').disabled"), true);
+    assert.match(await desktop.run("document.querySelector('#local-core-decision').textContent"), /Không đủ tiền/);
+    await desktop.click(control('Decline'));
+    await desktop.wait("!document.querySelector('#local-auction').hidden && document.querySelector('#local-core-decision').hidden");
+    assert.equal((await snapshot(desktop)).turn.phase, 'Auction');
+
+    // 6. Final jail attempt (jailAttempts === 2) with retained release card and fee affordability, plus failed jail roll.
+    await seed((turn) => {
+      turn.phase = 'AwaitRoll';
+      turn.seats[0].jailed = true;
+      turn.seats[0].jailAttempts = 2;
+      turn.seats[0].position = 10;
+      turn.seats[0].cash = 50;
+      turn.retainedCards[ids[0]] = ['VN-C09'];
+    });
+    await desktop.wait(enabled('PayJail'));
+    await assertPainted(desktop, '#local-core-decision', '[data-command=PayJail]');
+    assert.match(await desktop.run("document.querySelector('#local-core-decision').textContent"), /1\/3/);
+    assert.equal(await desktop.run("document.querySelector('[data-command=UseReleaseCard]:enabled') !== null"), true);
+    await desktop.click(control('UseReleaseCard'));
+    await desktop.wait("document.querySelector('[data-command=UseReleaseCard]') === null && !document.querySelector('[data-command=Roll]').disabled");
+    assert.equal((await snapshot(desktop)).turn.seats[0].jailed, false);
+
+    // Failed jail roll keeps seat jailed.
+    await seed((turn) => {
+      turn.phase = 'AwaitRoll';
+      turn.seats[0].jailed = true;
+      turn.seats[0].jailAttempts = 0;
+      turn.seats[0].position = 10;
+    });
+    await desktop.wait(enabled('Roll'));
+    dice.unshift([1, 2]);
+    await desktop.click(control('Roll'));
+    await desktop.wait(enabled('EndTurn'));
+    assert.equal((await snapshot(desktop)).turn.seats[0].jailed, true);
+
+    // 7. Lost Buy + reload retry: single purchase & charge, focus moves to #handoff-heading.
+    await seed((turn) => {
+      turn.phase = 'AwaitPurchase';
+      turn.seats[0].position = 3;
+      turn.seats[0].cash = 1200;
+      turn.purchase = { spaceId: 'VN-S03', price: 100 };
+    });
+    await desktop.wait(enabled('Buy'));
+    await desktop.run(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (path, opts) => path === '/api/local/command'
+        ? Promise.reject(new TypeError('Injected lost Buy'))
+        : originalFetch(path, opts);
+    })()`);
+    await desktop.click(control('Buy'));
+    await desktop.wait("!document.querySelector('#local-retry').hidden && !document.querySelector('#retry-command').disabled");
+    assert.equal(await desktop.run("document.querySelector('#local-core-status')?.textContent"), 'Đang đồng bộ. Các lựa chọn sẽ mở lại khi có trạng thái mới nhất.');
+    await assertPainted(desktop, '#local-retry', '#retry-command');
+    const pendingBeforeReload = await desktop.run("JSON.parse(sessionStorage.getItem('local-command'))");
+    assert.equal(pendingBeforeReload.actorId, ids[0]);
+    assert.equal(pendingBeforeReload.command.type, 'Buy');
+
+    await desktop.call('Page.reload');
+    await desktop.wait("!document.querySelector('#local-retry').hidden && !document.querySelector('#retry-command').disabled");
+    await assertPainted(desktop, '#local-retry', '#retry-command');
+    await desktop.click('#retry-command');
+    await desktop.wait("document.querySelector('#local-retry').hidden && document.activeElement.id === 'handoff-heading'");
+    const afterRetry = await snapshot(desktop);
+    assert.equal(afterRetry.turn.ownership['VN-S03'], ids[0]);
+    assert.equal(afterRetry.turn.seats[0].cash, 1100);
+
+    console.log(JSON.stringify({
+      result: 'PASS',
+      contract: 'ST-604 / AC-04, AC-15, AC-17, AC-28–29, AC-33–34, AC-41',
+      browser: (await send('Browser.getVersion')).product,
+      viewport: '1280×720 CSS pixels',
+      painted: ['#local-core-decision', '#local-purchase-actions', '#local-handoff', '#local-retry'],
+      flows: ['wrong-holder gate', 'roll -> inspect -> buy -> end turn', 'unaffordable decline -> auction', 'jail release card & failed roll', 'lost Buy reload retry'],
+    }, null, 2));
+  } else if (st603Only) {
     await seed(() => {});
     await desktop.wait(enabled('Roll'));
     const expectedTokenPoint = (position, seats, seatId, center = false) => {

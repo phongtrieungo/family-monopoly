@@ -1,4 +1,4 @@
-import { auctionMinimum, decisionControls, node } from './local-controls.js';
+import { auctionMinimum, coreTurnDecision, decisionControls, node, renderCoreDecision } from './local-controls.js';
 import { money, cardCopy, phases, errors, pieces, transactionCopy, recoveryCopy } from './local-vi.js';
 import { createBoardView, createPanelView } from './local-board.bundle.js';
 const $ = (id) => document.getElementById(id);
@@ -104,6 +104,37 @@ function setRetryContext() {
   $('local-retry').hidden = !pending;
   $('retry-context').textContent = pending ? `Chưa xác nhận được thao tác của ${person(pending.actorId)}. Gửi lại dùng đúng yêu cầu đã lưu, không tạo thêm lần thanh toán.` : '';
 }
+let lastCoreSignature = '';
+function statusProjection() {
+  return {
+    turnOwnerId: state?.turn.activeSeatId ?? null,
+    actorId: actorId ?? null,
+    confirmedHolderId: acknowledgedSeatId ?? null,
+    gated: Boolean(state && state.turn.phase !== 'Finished' && acknowledgedSeatId !== actorId),
+    busy,
+    online,
+    pending: Boolean(pending),
+    errorCode: errorCode ?? null,
+    errorMessage: errorCode ? (errors[errorCode] ?? errors.Unknown) : '',
+  };
+}
+function renderCore() {
+  if (!state || !board) return;
+  const status = statusProjection();
+  const coreDecision = status.gated ? null : coreTurnDecision({ state, board, actorId, status });
+  const signature = status.gated ? 'gated' : JSON.stringify(coreDecision);
+  if (signature !== lastCoreSignature) {
+    lastCoreSignature = signature;
+    renderCoreDecision({
+      decision: coreDecision,
+      container: $('local-core-decision'),
+      purchaseActions: $('local-purchase-actions'),
+      submit,
+      inspectSpace,
+    });
+  }
+  $('local-purchase-actions').hidden = status.gated || !$('local-purchase-actions').querySelector('button');
+}
 function locks() {
   setRetryContext();
   $('local-connection').hidden = online || !game;
@@ -117,6 +148,7 @@ function locks() {
   $('retry-command').disabled = busy || !online;
   $('new-local').disabled = busy;
   $('start-local').disabled = busy;
+  renderCore();
 }
 function cause(sourceId) {
   if (cardCopy[sourceId]) return cardCopy[sourceId].replace(/\.$/, '');
@@ -329,14 +361,11 @@ function render({ motion } = {}) {
     ? 'Chuyền máy cho người này trước khi tiếp tục.'
     : `Lượt của ${person(turn.activeSeatId)}. ${person(actorId)} cần quyết định.`;
   $('confirm-handoff').textContent = `Tôi là ${person(actorId)} · tiếp tục`;
-  const purchaseActions = $('local-purchase-actions');
-  purchaseActions.querySelectorAll('button').forEach((button) => button.remove());
   const keepPortfolioOpen = actorId === oldActor && $('asset-details')?.open;
-  $('local-actions').replaceChildren(decisionControls({ state, board, actorId, submit, selectActor, inspectSpace, purchaseActions, portfolioSelection }));
+  $('local-interim-actions').replaceChildren(decisionControls({ state, board, actorId, submit, selectActor, inspectSpace, portfolioSelection }));
   if (keepPortfolioOpen && $('asset-details')) $('asset-details').open = true;
-  purchaseActions.hidden = !purchaseActions.querySelector('button');
   if (turn.phase !== 'Finished' && actorId !== required && allowed.includes(required) && !['Auction', 'BuildingDemand'].includes(turn.phase)) {
-    const back = node('button', `Chuyền về ${person(required)} để tiếp tục lượt`); back.type = 'button'; back.addEventListener('click', () => selectActor(required)); $('local-actions').prepend(back);
+    const back = node('button', `Chuyền về ${person(required)} để tiếp tục lượt`); back.type = 'button'; back.addEventListener('click', () => selectActor(required)); $('local-interim-actions').prepend(back);
   }
   $('local-winner').hidden = !finished;
   if (finished && !$('local-announcement').textContent) $('local-announcement').textContent = `${person(turn.winnerSeatId)} thắng ván chơi! Cảm ơn cả nhà đã cùng chơi.`;
@@ -477,9 +506,12 @@ function openInspection(dialog, heading, trigger) {
     if (dialog.id === 'local-space-details') inspectedSpaceId = undefined;
     const seatTrigger = Array.from($('local-players').querySelectorAll('[data-inspect-seat]'))
       .find(({ dataset }) => dataset.inspectSeat === trigger.dataset.inspectSeat);
+    const triggerById = trigger?.id ? $(trigger.id) : null;
     if (seatTrigger) seatTrigger.focus();
-    else if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus();
+    else if (trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus();
+    else if (triggerById && !triggerById.matches(':disabled')) triggerById.focus();
     else if (!$('local-handoff').hidden) $('handoff-heading').focus();
+    else if (!$('local-core-decision').hidden && $('local-core-heading')) $('local-core-heading').focus();
     else $('local-turn-heading').focus();
   }, { once: true });
 }
@@ -602,6 +634,7 @@ async function sendPending({ retry = false } = {}) {
     else if (pending) $('retry-context').focus();
     else if (!accepted && errorCode === 'ActionRejected' && fromPortfolio && $('asset-details')?.open) $('asset-space').focus();
     else if (!accepted && errorCode === 'ActionRejected' && origin?.isConnected && !origin.matches(':disabled')) origin.focus();
+    else if (!$('local-core-decision').hidden && $('local-core-heading')) $('local-core-heading').focus();
     else $('local-turn-heading').focus();
   }
 }
@@ -618,7 +651,13 @@ $('local-sound-toggle').addEventListener('click', () => {
   if (soundEnabled) playEffect('toggle');
   else if (audioOutput) audioOutput.gain.value = 0;
 });
-$('confirm-handoff').addEventListener('click', () => { if (!online || busy || pending) return; acknowledgedSeatId = actorId; render(); $('local-turn-heading').focus(); });
+$('confirm-handoff').addEventListener('click', () => {
+  if (!online || busy || pending) return;
+  acknowledgedSeatId = actorId;
+  render();
+  if (!$('local-core-decision').hidden && $('local-core-heading')) $('local-core-heading').focus();
+  else $('local-turn-heading').focus();
+});
 $('skip-local-motion').addEventListener('click', () => boardView?.skipMotion());
 $('celebrate-local').addEventListener('click', () => {
   $('local-winner').classList.add('celebrating');
@@ -669,6 +708,9 @@ const setupPanel = !game && createPanelView($('local-setup-sheet'),
   '.eyebrow, h2, p, label > span, input, button');
 createPanelView($('local-handoff'), 'h3, p, button');
 createPanelView($('local-player-panel'), '.player-card, .local-piece, .seat-summary strong, .seat-summary small, .seat-cash, .seat-status, button');
+createPanelView($('local-core-decision'), 'h3, p, dt, dd, button');
+createPanelView($('local-purchase-actions'), 'button');
+createPanelView($('local-retry'), 'p, button');
 for (const id of ['local-space-details', 'local-history-dialog', 'local-seat-dialog']) {
   const dialog = $(id);
   let view;

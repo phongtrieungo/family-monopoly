@@ -74,3 +74,15 @@ The existing ST-205 browser path in [local-play-acceptance.js](../scripts/local-
 | Shared-device complete-game checkpoint journeys for two and four seats | [AC-33–38](features/local-play.feature) |
 
 See the [ST-505 story and verification plan](../_bmad-output/implementation-artifacts/spec-5-505-finish-and-complete-game-acceptance.md#verification).
+
+## ST-604 core-turn canvas decision area
+
+For ST-604, `coreTurnDecision` extracts `AwaitRoll` (including jail), `AwaitPurchase` and `AwaitEnd` into a DOM-free projection rendered by persistent Phaser `createPanelView` layers on `#local-core-decision`, `#local-purchase-actions` and `#local-retry`. Named handoff (`#local-handoff`) replaces commitment controls whenever `acknowledgedSeatId !== actorId`. Unmigrated surfaces (`Auction`, `AwaitDebt`, `AwaitAcquisition`, `BuildingDemand`, `BuildingOffer`, portfolio, construction, liquidation, trade, outcome feedback and victory) remain visible and operable on interim HTML.
+
+| Local UI surface | Preserved scenario evidence |
+| --- | --- |
+| Core-turn roll, purchase deed, inspection and end turn | [AC-04](features/turn.feature), [AC-33–34](features/local-play.feature), [AC-41](features/phaser-table.feature) |
+| Jail attempts, fee affordability, release cards and doubles | [AC-15, AC-17, AC-28–29](features/full-match.feature) |
+| Wrong-holder handoff gating and reload retry | [AC-34, AC-36](features/local-play.feature) |
+
+See the [ST-604 story and verification record](../_bmad-output/implementation-artifacts/spec-st-604-core-turn-canvas-decisions.md#verification-evidence).

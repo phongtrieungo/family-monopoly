@@ -37,11 +37,12 @@ export function createPanelView(panel, selector) {
       }
       const field = element instanceof HTMLInputElement;
       const button = element instanceof HTMLButtonElement;
+      const secondary = button && element.classList.contains('secondary');
       const active = element === document.activeElement;
       if (field || button) {
-        ink.fillStyle(element.disabled ? 0xe1d9c7 : button ? 0x245548 : 0xfffbef);
+        ink.fillStyle(element.disabled ? 0xe1d9c7 : secondary ? 0xf8f3e3 : button ? 0x245548 : 0xfffbef);
         ink.fillRoundedRect(x, y, rect.width, rect.height, 6);
-        ink.lineStyle(active ? 3 : 1, active ? 0xb14c26 : 0xa6a58e);
+        ink.lineStyle(active ? 3 : 1, active ? 0xb14c26 : secondary ? 0x8b8061 : 0xa6a58e);
         ink.strokeRoundedRect(x, y, rect.width, rect.height, 6);
       }
       const value = field ? element.value : element.textContent.trim();
@@ -49,8 +50,8 @@ export function createPanelView(panel, selector) {
         fontFamily: style.fontFamily,
         fontSize: style.fontSize,
         fontStyle: style.fontWeight,
-        color: button && !element.disabled ? '#fff9e8' : style.color,
-        wordWrap: field || element.matches('.seat-cash, .local-piece') ? undefined : { width: Math.max(1, rect.width - (button ? 18 : 0)), useAdvancedWrap: true },
+        color: button && !element.disabled && !secondary ? '#fff9e8' : style.color,
+        wordWrap: field || element.matches('.seat-cash, .local-piece, dt, dd') ? undefined : { width: Math.max(1, rect.width - (button ? 18 : 0)), useAdvancedWrap: true },
       });
       if (field || button) {
         text.y += Math.max(0, (rect.height - text.height) / 2);
