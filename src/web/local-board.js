@@ -146,8 +146,13 @@ function drawDie(graphics, value) {
 export function createBoardView(parent) {
   let scene;
   let tween;
+  let diceTween;
+  let motionGeneration = 0;
   let movingToken;
   let motionTarget;
+  let motionFinalPosition;
+  let syncTokenPositions = () => {};
+  let recordMotionPosition = () => {};
   let rollingDice = [];
   let motionChanged = () => {};
   let pendingRender;
@@ -168,14 +173,22 @@ export function createBoardView(parent) {
   });
 
   function finishMotion() {
-    if (!tween) return;
-    tween.stop(); tween = undefined;
-    movingToken?.setPosition(motionTarget.x, motionTarget.y);
+    if (!tween && !diceTween && parent.dataset.animating !== 'true') return;
+    motionGeneration += 1;
+    tween?.stop(); tween = undefined;
+    diceTween?.stop(); diceTween = undefined;
+    if (movingToken && motionTarget) {
+      movingToken.setPosition(motionTarget.x, motionTarget.y);
+      syncTokenPositions();
+      recordMotionPosition(motionFinalPosition);
+    }
     rollingDice.forEach(({ container, face, value, x }) => { drawDie(face, value); container.setPosition(x, DICE_Y).setAngle(0).setScale(1); }); rollingDice = [];
-    movingToken = undefined; motionTarget = undefined; parent.dataset.animating = 'false'; motionChanged(false);
+    movingToken = undefined; motionTarget = undefined; motionFinalPosition = undefined; parent.dataset.animating = 'false'; motionChanged(false);
   }
   function onReducedMotion(event) { if (event.matches) finishMotion(); }
+  function onVisibilityChange() { if (document.hidden) finishMotion(); }
   reducedMotion.addEventListener('change', onReducedMotion);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   api = {
     render(args) {
@@ -263,6 +276,15 @@ export function createBoardView(parent) {
         paintToken(piece, seatIndices.get(seat.id), 0.86);
         tokens.set(seat.id, scene.add.container(point.x, point.y, [piece]).setDepth(3));
       }
+      syncTokenPositions = () => {
+        parent.dataset.tokenPositions = JSON.stringify(turn.seats.map((seat) => {
+          const token = tokens.get(seat.id);
+          return token ? { seatId: seat.id, x: Math.round(token.x), y: Math.round(token.y) } : null;
+        }));
+      };
+      syncTokenPositions();
+      parent.dataset.routeTrace = '';
+      parent.dataset.tokenCoordinateTrace = '[]';
       const centerText = finished ? `Ván đã kết thúc · ${person(turn.winnerSeatId)} thắng!` : `Đến lượt: ${person(activeSeatId)}`;
       if (roll?.dice?.length === 2 && !finished) {
         rollingDice = roll.dice.map((value, index) => {
@@ -276,31 +298,41 @@ export function createBoardView(parent) {
       parent.dataset.animating = 'false';
       parent.dataset.centerText = centerText;
 
-      if (!motion || reducedMotion.matches) return;
+      if (!motion || reducedMotion.matches || document.hidden) return;
       movingToken = tokens.get(motion.seatId);
       if (!movingToken) return;
-      motionTarget = tokenPoint(motion.toPosition, motion.seatId);
-      const points = [motion.fromPosition === motion.toPosition ? motionTarget : spaceCenter(motion.fromPosition)];
-      if (motion.fromPosition === motion.toPosition) points.push(motionTarget);
-      else if (motion.forcedJail) points.push(spaceCenter(motion.toPosition));
-      else {
-        let position = motion.fromPosition;
-        const steps = motion.dice.reduce((sum, die) => sum + die, 0);
-        for (let step = 0; step < steps; step += 1) {
-          position = (position + 1) % board.spaces.length;
-          points.push(spaceCenter(position));
-        }
+      const route = motion.routes?.at(-1);
+      if (!route) return;
+      motionTarget = tokenPoint(route.toPosition, motion.seatId);
+      motionFinalPosition = route.toPosition;
+      const points = [spaceCenter(motion.routes[0].fromPosition)];
+      const routeCells = [];
+      for (const segment of motion.routes) {
+        routeCells.push(...segment.positions);
+        for (const position of segment.positions) points.push(spaceCenter(position));
       }
-      points.push(motionTarget);
+      parent.dataset.routeTrace = String(motion.routes[0].fromPosition);
       movingToken.setPosition(points[0].x, points[0].y);
+      recordMotionPosition = (position) => {
+        const trace = JSON.parse(parent.dataset.tokenCoordinateTrace || '[]');
+        trace.push({ position, x: Math.round(movingToken.x), y: Math.round(movingToken.y) });
+        parent.dataset.tokenCoordinateTrace = JSON.stringify(trace);
+        syncTokenPositions();
+      };
+      recordMotionPosition(motion.routes[0].fromPosition);
       rollingDice.forEach(({ container, x }, index) => container.setPosition(x + (index ? 75 : -75), DICE_Y));
-      tween = scene.tweens.addCounter({
-        from: 0, to: points.length - 1, duration: Math.min(1800, Math.max(500, (points.length - 1) * 120)), ease: 'Linear',
+      const generation = ++motionGeneration;
+      const cellCount = points.length - 1;
+      const duration = Math.min(1800, Math.max(500, cellCount * 120));
+      const cellDuration = duration / cellCount;
+      const restoreDice = () => {
+        rollingDice.forEach(({ container, face, value, x }) => { drawDie(face, value); container.setPosition(x, DICE_Y).setAngle(0).setScale(1); });
+        rollingDice = [];
+      };
+      diceTween = scene.tweens.addCounter({
+        from: 0, to: 1, duration, ease: 'Linear',
         onUpdate: (current) => {
-          const progress = current.getValue(); const segment = Math.min(Math.floor(progress), points.length - 2);
-          const fraction = Math.min(1, progress - segment); const start = points[segment]; const end = points[segment + 1];
-          movingToken.setPosition(start.x + (end.x - start.x) * fraction, start.y + (end.y - start.y) * fraction);
-          const t = progress / (points.length - 1);
+          const t = current.getValue();
           rollingDice.forEach(({ container, face, value, x }, index) => {
             const arc = Math.sin(Math.PI * t);
             drawDie(face, t >= 0.8 ? value : (Math.floor(t * 16 + index * 3) % 6) + 1);
@@ -309,16 +341,34 @@ export function createBoardView(parent) {
             container.setScale(1 + 0.22 * arc);
           });
         },
-        onComplete: () => {
-          movingToken?.setPosition(motionTarget.x, motionTarget.y);
-          rollingDice.forEach(({ container, face, value, x }) => { drawDie(face, value); container.setPosition(x, DICE_Y).setAngle(0).setScale(1); }); rollingDice = [];
-          tween = undefined; movingToken = undefined; motionTarget = undefined; parent.dataset.animating = 'false'; motionChanged(false);
-        },
       });
+      let cell = 1;
+      const animateCell = () => {
+        if (generation !== motionGeneration || !movingToken) return;
+        const destination = points[cell];
+        tween = scene.tweens.add({
+          targets: movingToken, x: destination.x, y: destination.y, duration: cellDuration, ease: 'Linear',
+          onComplete: () => {
+            if (generation !== motionGeneration || !movingToken) return;
+            movingToken.setPosition(destination.x, destination.y);
+            parent.dataset.routeTrace += `,${routeCells[cell - 1]}`;
+            recordMotionPosition(routeCells[cell - 1]);
+            cell += 1;
+            if (cell < points.length) { animateCell(); return; }
+            movingToken.setPosition(motionTarget.x, motionTarget.y);
+            recordMotionPosition(motionFinalPosition);
+            tween = undefined;
+            diceTween?.stop(); diceTween = undefined;
+            restoreDice();
+            movingToken = undefined; motionTarget = undefined; motionFinalPosition = undefined; parent.dataset.animating = 'false'; motionChanged(false);
+          },
+        });
+      };
+      animateCell();
       parent.dataset.animating = 'true'; motionChanged(true);
     },
     skipMotion: finishMotion,
-    destroy() { finishMotion(); reducedMotion.removeEventListener('change', onReducedMotion); game.destroy(true); },
+    destroy() { finishMotion(); reducedMotion.removeEventListener('change', onReducedMotion); document.removeEventListener('visibilitychange', onVisibilityChange); game.destroy(true); },
   };
   return api;
 }

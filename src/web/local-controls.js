@@ -58,9 +58,254 @@ export function propertyOptions(turn, board, actorId) {
   });
 }
 
-export function decisionControls({ state, board, actorId, submit, selectActor, inspectSpace, purchaseActions, portfolioSelection }) {
+const RELEASE_CARD_IDS = ['VN-C09', 'VN-M10'];
+
+export function coreTurnDecision({ state, board, actorId, status = {} }) {
+  if (!state || !board) return null;
+  const { turn } = state;
+  const phase = turn.phase;
+  const actor = turn.seats.find(({ id }) => id === actorId);
+  if (!actor || actor.eliminated || phase === 'Finished') return null;
+  if (actorId !== turn.activeSeatId || !['AwaitRoll', 'AwaitPurchase', 'AwaitEnd'].includes(phase)) return null;
+
+  const title = (id) => { const space = board.spaces.find((entry) => entry.id === id); return board.copy?.[space?.labelKey] ?? id; };
+  const person = (id) => state.seats.find((entry) => entry.id === id)?.name ?? 'Ngân hàng';
+  const balance = (delta) => money(actor.cash + delta);
+  const locked = Boolean(status.gated || status.busy || status.pending || status.online === false);
+  const statusText = status.online === false
+    ? 'Mất kết nối. Đang thử đồng bộ lại…'
+    : status.pending || status.busy
+      ? recoveryCopy.syncing
+      : (status.errorMessage ?? '');
+
+  const makeChoice = ({ id, label, kind = 'primary', domainEnabled = true, domainReason = null, command }) => {
+    const enabled = Boolean(domainEnabled && !locked);
+    const disabledReason = !domainEnabled
+      ? domainReason
+      : locked
+        ? (status.gated ? 'Cần xác nhận chuyền máy trước khi thao tác.' : statusText || 'Đang chờ đồng bộ với máy chủ.')
+        : null;
+    return { id, label, kind, enabled, disabledReason, command };
+  };
+
+  if (phase === 'AwaitRoll') {
+    if (actor.jailed) {
+      const cards = (turn.retainedCards[actorId] ?? []).filter((cardId) => RELEASE_CARD_IDS.includes(cardId));
+      const canPay = actor.cash >= 50;
+      const notes = [];
+      if (cards.length) notes.push('Dùng một giấy ra để ra trước khi gieo. Giấy đã dùng trở về bộ thẻ.');
+      notes.push(actor.jailAttempts === 2
+        ? `Gieo đôi để ra và đi theo số vừa gieo. Nếu lần cuối không ra đôi, phải trả ${money(50)} trước khi đi theo số đó. Nếu thiếu, cần giải quyết khoản nợ trước.`
+        : 'Gieo đôi để ra và đi theo số vừa gieo. Nếu không ra đôi, vẫn ở nhà chờ và lượt kết thúc.');
+      return {
+        phase,
+        actorId,
+        prompt: `${person(actorId)} đang bị giữ ở nhà chờ`,
+        subtitle: 'Nhà chờ',
+        facts: [
+          ['Lần thử còn lại', `${3 - actor.jailAttempts}/3`],
+          [recoveryCopy.cash, money(actor.cash)],
+          ['Phí ra nhà chờ', money(50)],
+          ['Giấy ra đang giữ', String(cards.length)],
+          ['Sau khi trả phí', canPay ? balance(-50) : 'Không đủ tiền trả phí'],
+        ],
+        notes,
+        inspect: null,
+        statusText,
+        choices: [
+          makeChoice({
+            id: 'pay-jail',
+            label: `Trả ${money(50)} để ra trước khi gieo`,
+            kind: 'primary',
+            domainEnabled: canPay,
+            domainReason: `Cần ${money(50)} để trả phí ra nhà chờ.`,
+            command: { type: 'PayJail', payload: {} },
+          }),
+          ...cards.map((cardId) => makeChoice({
+            id: `use-release-card-${cardId}`,
+            label: `Dùng giấy ra · ${cardCopy[cardId]}`,
+            kind: 'primary',
+            domainEnabled: true,
+            command: { type: 'UseReleaseCard', payload: { cardId } },
+          })),
+          makeChoice({
+            id: 'roll',
+            label: 'Thử gieo đôi',
+            kind: 'primary',
+            domainEnabled: true,
+            command: { type: 'Roll', payload: {} },
+          }),
+        ],
+      };
+    }
+    const space = board.spaces[actor.position];
+    return {
+      phase,
+      actorId,
+      prompt: `${person(actorId)} · Gieo xúc xắc`,
+      subtitle: null,
+      facts: [
+        ['Vị trí hiện tại', title(space.id)],
+        [recoveryCopy.cash, money(actor.cash)],
+      ],
+      notes: [],
+      inspect: null,
+      statusText,
+      choices: [
+        makeChoice({
+          id: 'roll',
+          label: 'Gieo xúc xắc',
+          kind: 'primary',
+          domainEnabled: true,
+          command: { type: 'Roll', payload: {} },
+        }),
+      ],
+    };
+  }
+
+  if (phase === 'AwaitPurchase') {
+    const space = board.spaces[actor.position];
+    const price = space.economy?.price ?? space.price;
+    const affordable = actor.cash >= price;
+    const rent = space.economy
+      ? money(space.economy.rents[0])
+      : space.type === 'transit'
+        ? money(board.transit.rents[0])
+        : `${board.service.multipliers.join(' hoặc ')} lần tổng một lần gieo riêng`;
+    const group = space.type === 'street' ? `Nhóm ${space.groupId}` : space.type === 'transit' ? 'Bến xe' : 'Dịch vụ';
+    return {
+      phase,
+      actorId,
+      prompt: title(space.id),
+      subtitle: group,
+      facts: [
+        ['Giá mua', money(price)],
+        ['Tiền đang có', money(actor.cash)],
+        ['Còn lại nếu mua', affordable ? money(actor.cash - price) : 'Không đủ tiền'],
+        ['Tiền thuê cơ bản', rent],
+      ],
+      notes: ['Nếu từ chối, khu đất sẽ được đưa ra đấu giá cho cả nhà.'],
+      inspect: { id: 'inspect-deed', label: 'Xem đầy đủ khu đất', spaceId: space.id },
+      statusText,
+      choices: [
+        makeChoice({
+          id: 'buy',
+          label: `Mua với ${money(price)}`,
+          kind: 'primary',
+          domainEnabled: affordable,
+          domainReason: 'Không đủ tiền để mua khu đất này.',
+          command: { type: 'Buy', payload: {} },
+        }),
+        makeChoice({
+          id: 'decline',
+          label: 'Từ chối và mở đấu giá',
+          kind: 'secondary',
+          domainEnabled: true,
+          command: { type: 'Decline', payload: {} },
+        }),
+      ],
+    };
+  }
+
+  const space = board.spaces[actor.position];
+  return {
+    phase,
+    actorId,
+    prompt: `Hoàn tất lượt của ${person(actorId)}`,
+    subtitle: null,
+    facts: [
+      ['Vị trí hiện tại', title(space.id)],
+      [recoveryCopy.cash, money(actor.cash)],
+    ],
+    notes: [],
+    inspect: null,
+    statusText,
+    choices: [
+      makeChoice({
+        id: 'end-turn',
+        label: 'Kết thúc lượt',
+        kind: 'primary',
+        domainEnabled: true,
+        command: { type: 'EndTurn', payload: {} },
+      }),
+    ],
+  };
+}
+
+export function renderCoreDecision({ decision, container, purchaseActions, submit, inspectSpace }) {
+  for (const child of [...container.children]) {
+    if (!child.classList.contains('local-panel-paint')) child.remove();
+  }
+  purchaseActions.querySelectorAll('button').forEach((entry) => entry.remove());
+  if (!decision) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+
+  const makeChoiceButton = (choice) => {
+    const control = button(choice.command.type, choice.label, () => submit(choice.command.type, choice.command.payload), choice.enabled);
+    control.id = choice.id;
+    control.dataset.choiceId = choice.id;
+    if (choice.kind === 'secondary') control.className = 'secondary';
+    return control;
+  };
+
+  if (decision.phase === 'AwaitPurchase') {
+    const deed = node('div', '', 'local-deed');
+    const art = node('div', '', 'local-deed-art');
+    art.setAttribute('aria-hidden', 'true');
+    art.append(node('span'), node('span'), node('span'));
+    const heading = node('h3', decision.prompt);
+    heading.id = 'local-core-heading';
+    heading.tabIndex = -1;
+    const terms = node('dl');
+    for (const [label, value] of decision.facts) {
+      const row = node('div');
+      row.append(node('dt', label), node('dd', value));
+      terms.append(row);
+    }
+    const inspect = node('button', decision.inspect.label, 'secondary');
+    inspect.id = decision.inspect.id;
+    inspect.type = 'button';
+    inspect.addEventListener('click', () => inspectSpace(decision.inspect.spaceId, inspect));
+    deed.append(art, heading, node('p', decision.subtitle, 'local-note'), terms, inspect);
+    for (const note of decision.notes) deed.append(node('p', note, 'local-note'));
+    const buyChoice = decision.choices.find(({ id }) => id === 'buy');
+    if (buyChoice && !buyChoice.enabled && buyChoice.disabledReason) {
+      deed.append(node('p', buyChoice.disabledReason, 'local-note'));
+    }
+    const statusLine = node('p', decision.statusText, 'local-note');
+    statusLine.id = 'local-core-status';
+    statusLine.setAttribute('role', 'status');
+    deed.append(statusLine);
+    container.append(deed);
+    for (const choice of decision.choices) purchaseActions.append(makeChoiceButton(choice));
+    return;
+  }
+
+  const panel = node('section', '', 'local-decision-step');
+  const heading = node('h3', decision.prompt);
+  heading.id = 'local-core-heading';
+  heading.tabIndex = -1;
+  panel.append(heading);
+  if (decision.subtitle) panel.append(node('p', decision.subtitle, 'local-note'));
+  panel.append(facts(decision.facts));
+  for (const note of decision.notes) panel.append(node('p', note));
+  for (const choice of decision.choices) {
+    panel.append(makeChoiceButton(choice));
+    if (!choice.enabled && choice.disabledReason) panel.append(node('p', choice.disabledReason, 'local-note'));
+  }
+  const statusLine = node('p', decision.statusText, 'local-note');
+  statusLine.id = 'local-core-status';
+  statusLine.setAttribute('role', 'status');
+  panel.append(statusLine);
+  container.append(panel);
+}
+
+export function decisionControls({ state, board, actorId, submit, selectActor, inspectSpace, portfolioSelection }) {
   const { turn } = state; const phase = turn.phase; const actor = turn.seats.find(({ id }) => id === actorId);
-  const title = (id) => { const space = board.spaces.find((entry) => entry.id === id); return board.copy[space?.labelKey] ?? id; };
+  const title = (id) => { const space = board.spaces.find((entry) => entry.id === id); return board.copy?.[space?.labelKey] ?? id; };
   const person = (id) => state.seats.find((entry) => entry.id === id)?.name ?? 'Ngân hàng';
   const property = (id) => board.spaces.find((entry) => entry.id === id);
   const stock = () => `${turn.stock.houses} nhà · ${turn.stock.hotels} khách sạn`;
@@ -83,56 +328,6 @@ export function decisionControls({ state, board, actorId, submit, selectActor, i
     return panel;
   };
   let bankruptcy;
-  if (phase === 'AwaitRoll' && actorId === turn.activeSeatId) {
-    if (actor.jailed) {
-      const jail = recovery(`${person(actorId)} đang bị giữ ở nhà chờ`);
-      const cards = turn.retainedCards[actorId] ?? [];
-      jail.append(facts([
-        ['Lần thử còn lại', `${3 - actor.jailAttempts}/3`],
-        [recoveryCopy.cash, money(actor.cash)], ['Giấy ra đang giữ', String(cards.length)],
-        ['Sau khi trả phí', actor.cash >= 50 ? balance(-50) : 'Không đủ tiền trả phí'],
-      ]));
-      jail.append(act('PayJail', `Trả ${money(50)} để ra trước khi gieo`, {}, actor.cash >= 50));
-      if (cards.length) jail.append(node('p', 'Dùng một giấy ra để ra trước khi gieo. Giấy đã dùng trở về bộ thẻ.'));
-      for (const cardId of cards) jail.append(act('UseReleaseCard', `Dùng giấy ra · ${cardCopy[cardId]}`, { cardId }));
-      jail.append(node('p', actor.jailAttempts === 2
-        ? `Gieo đôi để ra và đi theo số vừa gieo. Nếu lần cuối không ra đôi, phải trả ${money(50)} trước khi đi theo số đó. Nếu thiếu, cần giải quyết khoản nợ trước.`
-        : 'Gieo đôi để ra và đi theo số vừa gieo. Nếu không ra đôi, vẫn ở nhà chờ và lượt kết thúc.'));
-      jail.append(act('Roll', 'Thử gieo đôi'));
-      root.append(jail);
-    } else root.append(act('Roll', 'Gieo xúc xắc'));
-  }
-  if (phase === 'AwaitEnd' && actorId === turn.activeSeatId) root.append(act('EndTurn', 'Kết thúc lượt'));
-  if (phase === 'AwaitPurchase' && actorId === turn.activeSeatId) {
-    const space = board.spaces[actor.position];
-    const price = space.economy?.price ?? space.price;
-    const affordable = actor.cash >= price;
-    const deed = node('div', '', 'local-deed');
-    const art = node('div', '', 'local-deed-art');
-    art.setAttribute('aria-hidden', 'true');
-    art.append(node('span'), node('span'), node('span'));
-    const terms = node('dl');
-    const rent = space.economy ? money(space.economy.rents[0])
-      : space.type === 'transit' ? money(board.transit.rents[0])
-      : `${board.service.multipliers[0]} lần tổng một lần gieo riêng`;
-    const facts = [
-      ['Giá mua', money(price)], ['Tiền đang có', money(actor.cash)],
-      ['Còn lại nếu mua', affordable ? money(actor.cash - price) : 'Không đủ tiền'],
-      ['Tiền thuê cơ bản', rent],
-    ];
-    for (const [label, value] of facts) {
-      const row = node('div'); row.append(node('dt', label), node('dd', value)); terms.append(row);
-    }
-    const decline = act('Decline', 'Từ chối và mở đấu giá');
-    decline.className = 'secondary';
-    purchaseActions.append(act('Buy', `Mua với ${money(price)}`, {}, affordable), decline);
-    const inspect = node('button', 'Xem đầy đủ khu đất', 'secondary');
-    inspect.type = 'button';
-    inspect.addEventListener('click', () => inspectSpace(space.id, inspect));
-    const group = space.type === 'street' ? `Nhóm ${space.groupId}` : space.type === 'transit' ? 'Bến xe' : 'Dịch vụ';
-    deed.append(art, node('h3', title(space.id)), node('p', group, 'local-note'), terms, inspect);
-    root.append(deed);
-  }
   if (debtor) {
     const debt = turn.pendingDebt;
     const potential = actor.cash + assets.filter(({ canMortgage }) => canMortgage).reduce((sum, { space }) => sum + mortgageAmounts(space).principal, 0);

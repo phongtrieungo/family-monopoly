@@ -291,7 +291,9 @@ a { color: #215a4c; }
 @media (prefers-reduced-motion: reduce) { .local-finish.celebrating { animation: none; border-color: #b68422; box-shadow: 0 0 0 4px #e4bf6355; } }
 
 /* The native controls provide layout and semantics beneath the Phaser paint. */
-#local-setup-sheet, #local-handoff, #local-player-panel { position: relative; }
+#local-setup-sheet, #local-handoff, #local-player-panel, #local-core-decision, #local-purchase-actions, #local-retry { position: relative; }
+.local-core-decision { display: grid; gap: .45rem; }
+#local-core-status:empty { display: none; }
 .local-panel-paint { position: absolute; inset: 0; pointer-events: none; }
 .local-panel-paint canvas { display: block; }
 .local-panel-painted > :not(.local-panel-paint) { opacity: 0; }

@@ -1,0 +1,25 @@
+{
+  "result": "PASS",
+  "contract": "ST-603 / AC-43–44",
+  "browser": "Chrome/157.0.8103.52",
+  "viewport": "1280×720 CSS pixels",
+  "routes": [
+    "clockwise wrap",
+    "chained backward card move",
+    "queued movement without Rolled",
+    "per-cell visitation trace"
+  ],
+  "recovery": [
+    "direct jail transfer",
+    "failed jail roll",
+    "Skip",
+    "reduced motion",
+    "hidden-page cancellation",
+    "refresh during movement",
+    "resize",
+    "legacy and malformed route history",
+    "duplicate delivery",
+    "revision gap"
+  ],
+  "commandsFromPresentation": 0
+}

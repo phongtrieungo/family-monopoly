@@ -13,7 +13,7 @@ The owner approved a cohesive illustrated 2.5D Vietnamese neighborhood table dir
 
 The current actor, phase and required action appear together. Show price and consequence before buying or bidding. Confirm commitment via the server result and preserve context when an action is rejected. Show waiting status to other seats, announce accepted outcomes, and restore focus after dialogs. Use accessible names, clear focus indicators, keyboard operability and text or icons alongside colors. Support reduced motion. Use 360 CSS pixels and desktop widths as prototype review targets, with a 44 CSS pixel target for primary touch controls.
 
-For B-13, animate only movement from a newly accepted `Rolled` event toward the snapshot destination. Keep accepted dice, landing and forced-jail explanation in text. Motion is skippable, yields to reduced-motion settings and never disables legal action controls; refresh and event-gap recovery snap to the authoritative snapshot.
+For ST-603, the reducer records each accepted traversed movement with its starting cell, ordered cells, destination and reason in the revision's event history. Direct jail transfers carry a distinct fact with no traversed cells. The Phaser projection animates only a complete, newly accepted route whose final cell matches the snapshot; it never derives a path from dice, card names or the final position. Legacy rows, malformed routes, refresh, duplicate delivery, gaps and superseding snapshots settle at the accepted position. Preserve dice, named landing, reason and awards in readable turn details. Skip and reduced motion reconcile immediately, legal actions stay usable during animation, and the outcome is announced once.
 
 Vietnamese-first copy uses localization keys and Unicode with diacritics. Review terms for cash, rent, bid, decline and end turn with a fluent reader before wider testing. Use fixture values with a visible prototype label.
 
@@ -74,3 +74,15 @@ The existing ST-205 browser path in [local-play-acceptance.js](../scripts/local-
 | Shared-device complete-game checkpoint journeys for two and four seats | [AC-33–38](features/local-play.feature) |
 
 See the [ST-505 story and verification plan](../_bmad-output/implementation-artifacts/spec-5-505-finish-and-complete-game-acceptance.md#verification).
+
+## ST-604 core-turn canvas decision area
+
+For ST-604, `coreTurnDecision` extracts `AwaitRoll` (including jail), `AwaitPurchase` and `AwaitEnd` into a DOM-free projection rendered by persistent Phaser `createPanelView` layers on `#local-core-decision`, `#local-purchase-actions` and `#local-retry`. Named handoff (`#local-handoff`) replaces commitment controls whenever `acknowledgedSeatId !== actorId`. Unmigrated surfaces (`Auction`, `AwaitDebt`, `AwaitAcquisition`, `BuildingDemand`, `BuildingOffer`, portfolio, construction, liquidation, trade, outcome feedback and victory) remain visible and operable on interim HTML.
+
+| Local UI surface | Preserved scenario evidence |
+| --- | --- |
+| Core-turn roll, purchase deed, inspection and end turn | [AC-04](features/turn.feature), [AC-33–34](features/local-play.feature), [AC-41](features/phaser-table.feature) |
+| Jail attempts, fee affordability, release cards and doubles | [AC-15, AC-17, AC-28–29](features/full-match.feature) |
+| Wrong-holder handoff gating and reload retry | [AC-34, AC-36](features/local-play.feature) |
+
+See the [ST-604 story and verification record](../_bmad-output/implementation-artifacts/spec-st-604-core-turn-canvas-decisions.md#verification-evidence).

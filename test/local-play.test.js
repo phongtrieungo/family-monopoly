@@ -61,8 +61,13 @@ test('AC-36: public snapshots and history hide the seat bundle and deck work; ex
   const { sessions, snapshot } = local.createLocal(['A', 'B'], crypto.randomUUID()); const primary = sessions[0].session;
   const command = { id: 'lost-roll', expectedRevision: snapshot.revision, type: 'Roll', payload: {} };
   const accepted = await request('/api/local/command', command, primary); expect(accepted.status).toBe(200);
+  const movement = accepted.body.events.find(({ type }) => type === 'MovementAccepted');
+  const steps = accepted.body.events.find(({ type }) => type === 'Rolled').dice.reduce((sum, die) => sum + die, 0);
+  expect(movement).toEqual({ type: 'MovementAccepted', kind: 'traversed', seatId: sessions[0].seatId,
+    fromPosition: 0, positions: Array.from({ length: steps }, (_, index) => index + 1), toPosition: steps, reason: 'dice' });
   expect(open().submit(primary, command)).toEqual(accepted.body);
   const synced = await request('/api/local/sync?since=0', undefined, primary);
+  expect(synced.body.history.find(({ revision }) => revision === accepted.body.revision).events).toContainEqual(movement);
   const publicText = JSON.stringify(synced.body);
   for (const { session } of sessions) expect(publicText).not.toContain(session);
   for (const secret of ['decks', 'initialDecks', 'content', 'queue', 'localCreationId']) expect(synced.body.snapshot.turn).not.toHaveProperty(secret);
@@ -116,4 +121,134 @@ test('AC-23, AC-37: final acquisition resolves through HTTP, terminal commands p
   const rejected = await request('/api/local/command', { id: 'terminal-roll', expectedRevision: finished.snapshot.revision, type: 'Roll', payload: {} }, sessions[1].session);
   expect(rejected.status).toBe(400); expect(store.read()).toEqual(before);
   expect((await request('/api/local/sync?since=0', undefined, sessions[1].session)).body).toEqual(finished);
+});
+
+test('ST-604: coreTurnDecision covers roll, jail attempts, release cards, purchase facts, disabled Buy and off-turn null', async () => {
+  const { coreTurnDecision } = await import('../src/web/local-controls.js');
+  const { local, request } = fixture();
+  const clientBoard = (await request('/api/local/board')).body;
+  const { snapshot } = local.createLocal(['An', 'Bình'], crypto.randomUUID());
+  const [p1, p2] = snapshot.turn.seats.map(({ id }) => id);
+  const makeState = (patch) => {
+    const copy = structuredClone(snapshot);
+    patch(copy.turn);
+    return copy;
+  };
+
+  // Ordinary roll
+  const roll = coreTurnDecision({ state: makeState(() => {}), board: clientBoard, actorId: p1 });
+  expect(roll.phase).toBe('AwaitRoll');
+  expect(roll.inspect).toBeNull();
+  expect(roll.choices.map((c) => [c.id, c.enabled, c.command.type])).toEqual([['roll', true, 'Roll']]);
+
+  // Jail attempts 0..2, fee affordability, and release-card filtering
+  const jail0 = coreTurnDecision({
+    state: makeState((t) => { t.seats[0].jailed = true; t.seats[0].jailAttempts = 0; t.seats[0].cash = 1200; }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(jail0.facts).toContainEqual(['Lần thử còn lại', '3/3']);
+  expect(jail0.choices.find((c) => c.id === 'pay-jail').enabled).toBe(true);
+
+  const jail1Poor = coreTurnDecision({
+    state: makeState((t) => { t.seats[0].jailed = true; t.seats[0].jailAttempts = 1; t.seats[0].cash = 49; }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(jail1Poor.facts).toContainEqual(['Lần thử còn lại', '2/3']);
+  expect(jail1Poor.facts).toContainEqual(['Sau khi trả phí', 'Không đủ tiền trả phí']);
+  expect(jail1Poor.choices.find((c) => c.id === 'pay-jail').enabled).toBe(false);
+  expect(jail1Poor.choices.find((c) => c.id === 'pay-jail').disabledReason).toBeTruthy();
+
+  const jail2Cards = coreTurnDecision({
+    state: makeState((t) => {
+      t.seats[0].jailed = true;
+      t.seats[0].jailAttempts = 2;
+      t.seats[0].cash = 50;
+      t.retainedCards[p1] = ['VN-C09', 'VN-M10', 'VN-C10'];
+    }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(jail2Cards.facts).toContainEqual(['Lần thử còn lại', '1/3']);
+  expect(jail2Cards.notes.some((n) => n.includes('50 xu') && n.includes('nợ'))).toBe(true);
+  expect(jail2Cards.choices.map((c) => c.id)).toEqual(['pay-jail', 'use-release-card-VN-C09', 'use-release-card-VN-M10', 'roll']);
+  expect(jail2Cards.choices.find((c) => c.id === 'use-release-card-VN-C09').command).toEqual({ type: 'UseReleaseCard', payload: { cardId: 'VN-C09' } });
+
+  // Street purchase (unaffordable)
+  const streetPos = clientBoard.spaces.find((s) => s.type === 'street').position;
+  const streetBuy = coreTurnDecision({
+    state: makeState((t) => { t.phase = 'AwaitPurchase'; t.seats[0].position = streetPos; t.seats[0].cash = 10; }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(streetBuy.facts.map(([k]) => k)).toEqual(['Giá mua', 'Tiền đang có', 'Còn lại nếu mua', 'Tiền thuê cơ bản']);
+  expect(streetBuy.facts[2][1]).toBe('Không đủ tiền');
+  expect(streetBuy.inspect).toEqual({ id: 'inspect-deed', label: 'Xem đầy đủ khu đất', spaceId: clientBoard.spaces[streetPos].id });
+  expect(streetBuy.notes.some((n) => n.includes('đấu giá'))).toBe(true);
+  expect(streetBuy.choices.find((c) => c.id === 'buy').enabled).toBe(false);
+  expect(streetBuy.choices.find((c) => c.id === 'buy').disabledReason).toBeTruthy();
+  expect(streetBuy.choices.find((c) => c.id === 'decline')).toMatchObject({ kind: 'secondary', enabled: true, command: { type: 'Decline', payload: {} } });
+
+  // Transit purchase
+  const transitPos = clientBoard.spaces.find((s) => s.type === 'transit').position;
+  const transitBuy = coreTurnDecision({
+    state: makeState((t) => { t.phase = 'AwaitPurchase'; t.seats[0].position = transitPos; }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(transitBuy.subtitle).toBe('Bến xe');
+  expect(transitBuy.facts[3][1]).toBe('20 xu');
+
+  // Service purchase
+  const servicePos = clientBoard.spaces.find((s) => s.type === 'service').position;
+  const serviceBuy = coreTurnDecision({
+    state: makeState((t) => { t.phase = 'AwaitPurchase'; t.seats[0].position = servicePos; }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(serviceBuy.subtitle).toBe('Dịch vụ');
+  expect(serviceBuy.facts[3][1]).toBe('4 hoặc 10 lần tổng một lần gieo riêng');
+
+  // AwaitEnd
+  const endTurn = coreTurnDecision({
+    state: makeState((t) => { t.phase = 'AwaitEnd'; }),
+    board: clientBoard,
+    actorId: p1,
+  });
+  expect(endTurn.choices.map((c) => [c.id, c.enabled, c.command.type])).toEqual([['end-turn', true, 'EndTurn']]);
+
+  // Pending, offline and error status projections
+  const pendingRoll = coreTurnDecision({
+    state: makeState(() => {}),
+    board: clientBoard,
+    actorId: p1,
+    status: { pending: true, busy: true },
+  });
+  expect(pendingRoll.choices[0].enabled).toBe(false);
+  expect(pendingRoll.statusText).toBeTruthy();
+
+  const offlineRoll = coreTurnDecision({
+    state: makeState(() => {}),
+    board: clientBoard,
+    actorId: p1,
+    status: { online: false },
+  });
+  expect(offlineRoll.choices[0].enabled).toBe(false);
+  expect(offlineRoll.choices[0].disabledReason).toBeTruthy();
+  expect(offlineRoll.statusText).toBe('Mất kết nối. Đang thử đồng bộ lại…');
+
+  const errorRoll = coreTurnDecision({
+    state: makeState(() => {}),
+    board: clientBoard,
+    actorId: p1,
+    status: { errorMessage: 'Lỗi thử nghiệm' },
+  });
+  expect(errorRoll.choices[0].enabled).toBe(true);
+  expect(errorRoll.statusText).toBe('Lỗi thử nghiệm');
+
+  // Off-turn & non-core phase return null
+  expect(coreTurnDecision({ state: makeState(() => {}), board: clientBoard, actorId: p2 })).toBeNull();
+  expect(coreTurnDecision({ state: makeState((t) => { t.phase = 'Auction'; }), board: clientBoard, actorId: p1 })).toBeNull();
+  expect(coreTurnDecision({ state: makeState((t) => { t.phase = 'Finished'; }), board: clientBoard, actorId: p1 })).toBeNull();
 });

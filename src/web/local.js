@@ -1,4 +1,4 @@
-import { auctionMinimum, decisionControls, node } from './local-controls.js';
+import { auctionMinimum, coreTurnDecision, decisionControls, node, renderCoreDecision } from './local-controls.js';
 import { money, cardCopy, phases, errors, pieces, transactionCopy, recoveryCopy } from './local-vi.js';
 import { createBoardView, createPanelView } from './local-board.bundle.js';
 const $ = (id) => document.getElementById(id);
@@ -104,6 +104,37 @@ function setRetryContext() {
   $('local-retry').hidden = !pending;
   $('retry-context').textContent = pending ? `Chưa xác nhận được thao tác của ${person(pending.actorId)}. Gửi lại dùng đúng yêu cầu đã lưu, không tạo thêm lần thanh toán.` : '';
 }
+let lastCoreSignature = '';
+function statusProjection() {
+  return {
+    turnOwnerId: state?.turn.activeSeatId ?? null,
+    actorId: actorId ?? null,
+    confirmedHolderId: acknowledgedSeatId ?? null,
+    gated: Boolean(state && state.turn.phase !== 'Finished' && acknowledgedSeatId !== actorId),
+    busy,
+    online,
+    pending: Boolean(pending),
+    errorCode: errorCode ?? null,
+    errorMessage: errorCode ? (errors[errorCode] ?? errors.Unknown) : '',
+  };
+}
+function renderCore() {
+  if (!state || !board) return;
+  const status = statusProjection();
+  const coreDecision = status.gated ? null : coreTurnDecision({ state, board, actorId, status });
+  const signature = status.gated ? 'gated' : JSON.stringify(coreDecision);
+  if (signature !== lastCoreSignature) {
+    lastCoreSignature = signature;
+    renderCoreDecision({
+      decision: coreDecision,
+      container: $('local-core-decision'),
+      purchaseActions: $('local-purchase-actions'),
+      submit,
+      inspectSpace,
+    });
+  }
+  $('local-purchase-actions').hidden = status.gated || !$('local-purchase-actions').querySelector('button');
+}
 function locks() {
   setRetryContext();
   $('local-connection').hidden = online || !game;
@@ -117,6 +148,7 @@ function locks() {
   $('retry-command').disabled = busy || !online;
   $('new-local').disabled = busy;
   $('start-local').disabled = busy;
+  renderCore();
 }
 function cause(sourceId) {
   if (cardCopy[sourceId]) return cardCopy[sourceId].replace(/\.$/, '');
@@ -137,7 +169,7 @@ function auctionSubject(event) {
 }
 const payments = new Set(['RentPaid', 'PaymentSettled', 'BankPaid']);
 const auctionResults = new Set(['AuctionSettled', 'AuctionEndedWithoutBid']);
-const outcomeTypes = new Set(['PropertyBought', 'StartAwarded', 'CardDrawn', ...payments, ...auctionResults]);
+const outcomeTypes = new Set(['PropertyBought', 'StartAwarded', 'CardDrawn', 'MovementAccepted', ...payments, ...auctionResults]);
 
 function outcomeItem(event, row) {
   if (payments.has(event.type)) {
@@ -240,6 +272,15 @@ function describe(event) {
   switch (event.type) {
     case 'MatchStarted': return 'Đã bắt đầu ván chơi chung. Mỗi người có 1.200 xu.';
     case 'Rolled': return `${name} gieo ${event.dice.join(' + ')}.`;
+    case 'JailRollFailed': return `${name} chưa ra khỏi Nhà chờ (${event.attempts}/3 lần thử).`;
+    case 'MovementAccepted': {
+      const causeText = event.reason === 'dice' ? 'theo xúc xắc' : event.reason === 'jail-release-roll'
+        ? 'sau lần thử thứ ba ở Nhà chờ' : event.reason === 'jail' ? 'do lệnh đến nhà chờ'
+          : (cardCopy[event.reason] ?? event.reason);
+      return event.kind === 'direct-transfer'
+        ? `${name} được chuyển thẳng đến ${spaceName(board.spaces[event.toPosition]?.id)} (${causeText}).`
+        : `${name} di chuyển đến ${spaceName(board.spaces[event.toPosition]?.id)} (${causeText}).`;
+    }
     case 'StartAwarded': return `${name} nhận ${money(event.amount)} khi qua quảng trường.`;
     case 'PropertyBought': return `${name} mua ${spaceName(event.spaceId)} với ${money(event.amount)}.`;
     case 'RentPaid': return `${name} trả ${money(event.amount)} tiền thuê cho ${person(event.to)}. ${cause(event.sourceId)}.`;
@@ -270,6 +311,7 @@ function describe(event) {
 function rollText(roll) {
   if (!roll) return '';
   const name = person(roll.seatId);
+  if (roll.jailFailed) return `${name} gieo ${roll.dice.join(' + ')} nhưng chưa ra khỏi Nhà chờ; vị trí vẫn giữ nguyên.`;
   if (roll.forcedJail) return `${name} gieo ${roll.dice.join(' + ')}; máy chủ đưa người chơi đến Nhà chờ.`;
   const destination = board.spaces[roll.toPosition];
   return `${name} gieo ${roll.dice.join(' + ')}; đến ô ${roll.toPosition + 1} · ${board.copy[destination.labelKey]}.${roll.startAward ? ` Nhận ${money(roll.startAward)} khi qua quảng trường.` : ''}`;
@@ -319,14 +361,11 @@ function render({ motion } = {}) {
     ? 'Chuyền máy cho người này trước khi tiếp tục.'
     : `Lượt của ${person(turn.activeSeatId)}. ${person(actorId)} cần quyết định.`;
   $('confirm-handoff').textContent = `Tôi là ${person(actorId)} · tiếp tục`;
-  const purchaseActions = $('local-purchase-actions');
-  purchaseActions.querySelectorAll('button').forEach((button) => button.remove());
   const keepPortfolioOpen = actorId === oldActor && $('asset-details')?.open;
-  $('local-actions').replaceChildren(decisionControls({ state, board, actorId, submit, selectActor, inspectSpace, purchaseActions, portfolioSelection }));
+  $('local-interim-actions').replaceChildren(decisionControls({ state, board, actorId, submit, selectActor, inspectSpace, portfolioSelection }));
   if (keepPortfolioOpen && $('asset-details')) $('asset-details').open = true;
-  purchaseActions.hidden = !purchaseActions.querySelector('button');
   if (turn.phase !== 'Finished' && actorId !== required && allowed.includes(required) && !['Auction', 'BuildingDemand'].includes(turn.phase)) {
-    const back = node('button', `Chuyền về ${person(required)} để tiếp tục lượt`); back.type = 'button'; back.addEventListener('click', () => selectActor(required)); $('local-actions').prepend(back);
+    const back = node('button', `Chuyền về ${person(required)} để tiếp tục lượt`); back.type = 'button'; back.addEventListener('click', () => selectActor(required)); $('local-interim-actions').prepend(back);
   }
   $('local-winner').hidden = !finished;
   if (finished && !$('local-announcement').textContent) $('local-announcement').textContent = `${person(turn.winnerSeatId)} thắng ván chơi! Cảm ơn cả nhà đã cùng chơi.`;
@@ -467,9 +506,12 @@ function openInspection(dialog, heading, trigger) {
     if (dialog.id === 'local-space-details') inspectedSpaceId = undefined;
     const seatTrigger = Array.from($('local-players').querySelectorAll('[data-inspect-seat]'))
       .find(({ dataset }) => dataset.inspectSeat === trigger.dataset.inspectSeat);
+    const triggerById = trigger?.id ? $(trigger.id) : null;
     if (seatTrigger) seatTrigger.focus();
-    else if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus();
+    else if (trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus();
+    else if (triggerById && !triggerById.matches(':disabled')) triggerById.focus();
     else if (!$('local-handoff').hidden) $('handoff-heading').focus();
+    else if (!$('local-core-decision').hidden && $('local-core-heading')) $('local-core-heading').focus();
     else $('local-turn-heading').focus();
   }, { once: true });
 }
@@ -501,22 +543,58 @@ async function syncNow({ animate = true } = {}) {
       });
       history = [...history, ...accepted].slice(-60);
       let motion;
+      const supersedesMotion = $('local-board').dataset.animating === 'true';
       if (!resynced && before && result.history.length === 1) {
-        const row = result.history[0]; const rolled = row.events.find((event) => event.type === 'Rolled');
+        const row = result.history[0];
+        const routes = row.events.filter((event) => event.type === 'MovementAccepted');
+        const rolled = row.events.find((event) => event.type === 'Rolled');
         if (rolled) {
-          const previous = before.turn.seats.find(({ id }) => id === rolled.seatId);
-          const current = state.turn.seats.find(({ id }) => id === rolled.seatId);
-          if (previous && current) {
-            const forcedJail = row.events.some((event) => event.type === 'Jailed' && event.seatId === rolled.seatId);
-            const expected = (previous.position + rolled.dice.reduce((sum, die) => sum + die, 0)) % board.spaces.length;
-            lastRoll = { seatId: rolled.seatId, dice: rolled.dice, fromPosition: previous.position,
-              toPosition: current.position, forcedJail,
-              startAward: row.events.find((event) => event.type === 'StartAwarded' && event.seatId === rolled.seatId)?.amount };
-            if (animate && !pending && (previous.position === current.position || forcedJail || expected === current.position) &&
-                !matchMedia('(prefers-reduced-motion: reduce)').matches) motion = lastRoll;
+          lastRoll = { seatId: rolled.seatId, dice: rolled.dice,
+            toPosition: state.turn.seats.find(({ id }) => id === rolled.seatId)?.position,
+            forcedJail: row.events.some((event) => event.type === 'Jailed' && event.seatId === rolled.seatId),
+            jailFailed: row.events.some((event) => event.type === 'JailRollFailed' && event.seatId === rolled.seatId),
+            startAward: row.events.find((event) => event.type === 'StartAwarded' && event.seatId === rolled.seatId)?.amount };
+        } else if (lastRoll) {
+          const movement = routes.findLast((event) => event.seatId === lastRoll.seatId);
+          if (movement) lastRoll = { ...lastRoll, toPosition: movement.toPosition, jailFailed: false };
+        }
+        if (row.revision === before.revision + 1 && routes.length) {
+          const cursor = new Map(before.turn.seats.map(({ id, position }) => [id, position]));
+          let valid = true;
+          for (const route of routes) {
+            const position = cursor.get(route.seatId);
+            if (!Number.isInteger(position) || route.fromPosition !== position || !Number.isInteger(route.toPosition) ||
+                route.toPosition < 0 || route.toPosition >= board.spaces.length || !Array.isArray(route.positions) ||
+                typeof route.reason !== 'string' || !route.reason) { valid = false; break; }
+            if (route.kind === 'traversed') {
+              if (!route.positions.length || route.positions.some((cell) => !Number.isInteger(cell) || cell < 0 || cell >= board.spaces.length) ||
+                  route.positions.at(-1) !== route.toPosition) { valid = false; break; }
+              let direction;
+              const cells = [route.fromPosition, ...route.positions];
+              for (let index = 1; index < cells.length; index += 1) {
+                const step = (cells[index] - cells[index - 1] + board.spaces.length) % board.spaces.length;
+                if (step !== 1 && step !== board.spaces.length - 1) { valid = false; break; }
+                const nextDirection = step === 1 ? 1 : -1;
+                if (direction && direction !== nextDirection) { valid = false; break; }
+                direction = nextDirection;
+              }
+              if (!valid) break;
+              cursor.set(route.seatId, route.toPosition);
+            } else if (route.kind === 'direct-transfer' && route.positions.length === 0) cursor.set(route.seatId, route.toPosition);
+            else { valid = false; break; }
           }
-        } else if (lastRoll && state.turn.activeSeatId !== lastRoll.seatId) lastRoll = null;
-      } else if (lastRoll && state.turn.activeSeatId !== lastRoll.seatId) lastRoll = null;
+          for (const [id, position] of cursor) {
+            const accepted = state.turn.seats.find((seat) => seat.id === id);
+            if (!accepted || accepted.position !== position) { valid = false; break; }
+          }
+          const traversed = routes.filter((route) => route.kind === 'traversed');
+          if (valid && traversed.length && routes.every((route) => route.seatId === traversed[0].seatId) &&
+              routes.every((route) => route.kind === 'traversed') && animate && !pending && !supersedesMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            motion = { seatId: traversed[0].seatId, routes: traversed, dice: rolled?.dice ?? [] };
+          }
+        }
+      }
+      if (lastRoll && state.turn.activeSeatId !== lastRoll.seatId) lastRoll = null;
       render({ motion });
       if (!resynced && before?.status === 'InMatch' && state.status === 'Finished' &&
           accepted.some(({ events }) => events.some(({ type }) => type === 'MatchFinished'))) playEffect('finish');
@@ -556,6 +634,7 @@ async function sendPending({ retry = false } = {}) {
     else if (pending) $('retry-context').focus();
     else if (!accepted && errorCode === 'ActionRejected' && fromPortfolio && $('asset-details')?.open) $('asset-space').focus();
     else if (!accepted && errorCode === 'ActionRejected' && origin?.isConnected && !origin.matches(':disabled')) origin.focus();
+    else if (!$('local-core-decision').hidden && $('local-core-heading')) $('local-core-heading').focus();
     else $('local-turn-heading').focus();
   }
 }
@@ -572,7 +651,13 @@ $('local-sound-toggle').addEventListener('click', () => {
   if (soundEnabled) playEffect('toggle');
   else if (audioOutput) audioOutput.gain.value = 0;
 });
-$('confirm-handoff').addEventListener('click', () => { if (!online || busy || pending) return; acknowledgedSeatId = actorId; render(); $('local-turn-heading').focus(); });
+$('confirm-handoff').addEventListener('click', () => {
+  if (!online || busy || pending) return;
+  acknowledgedSeatId = actorId;
+  render();
+  if (!$('local-core-decision').hidden && $('local-core-heading')) $('local-core-heading').focus();
+  else $('local-turn-heading').focus();
+});
 $('skip-local-motion').addEventListener('click', () => boardView?.skipMotion());
 $('celebrate-local').addEventListener('click', () => {
   $('local-winner').classList.add('celebrating');
@@ -623,6 +708,9 @@ const setupPanel = !game && createPanelView($('local-setup-sheet'),
   '.eyebrow, h2, p, label > span, input, button');
 createPanelView($('local-handoff'), 'h3, p, button');
 createPanelView($('local-player-panel'), '.player-card, .local-piece, .seat-summary strong, .seat-summary small, .seat-cash, .seat-status, button');
+createPanelView($('local-core-decision'), 'h3, p, dt, dd, button');
+createPanelView($('local-purchase-actions'), 'button');
+createPanelView($('local-retry'), 'p, button');
 for (const id of ['local-space-details', 'local-history-dialog', 'local-seat-dialog']) {
   const dialog = $(id);
   let view;
